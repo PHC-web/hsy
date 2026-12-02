@@ -185,7 +185,7 @@ function membershipMetaFromName(name) {
 	}
 	if (n.includes('黄金')) {
 		return {
-			tier: 'white_gold',
+			tier: 'gold',
 			accent: '#fcd34d',
 			periodGroup: 'paidGoldPlatinum',
 			adminCategory: 'gold',
@@ -195,9 +195,9 @@ function membershipMetaFromName(name) {
 	if (n.includes('白金')) {
 		return {
 			tier: 'white_gold',
-			accent: '#fcd34d',
+			accent: '#e2e8f0',
 			periodGroup: 'paidGoldPlatinum',
-			adminCategory: 'gold',
+			adminCategory: 'white_gold',
 			defaultName: '白金会员'
 		};
 	}
@@ -5522,8 +5522,8 @@ function resolveAdminHomeMembershipCategory(merchant, packages = []) {
 	if (fromPkg && fromPkg !== 'normal') return fromPkg;
 
 	if (tier === 'diamond') return 'diamond';
-	if (tier === 'platinum') return 'white_gold';
-	if (tier === 'white_gold' || tier === 'gold') return 'gold';
+	if (tier === 'platinum' || tier === 'white_gold') return 'white_gold';
+	if (tier === 'gold') return 'gold';
 	return 'normal';
 }
 
@@ -13014,13 +13014,16 @@ function h5MembershipInfo(merchant, packages = null) {
 			accent = '#c084fc';
 		} else if (persistedName.includes('白金')) {
 			tier = 'white_gold';
+			accent = '#e2e8f0';
+		} else if (persistedName.includes('黄金')) {
+			tier = 'gold';
 			accent = '#fcd34d';
 		} else if (persistedName.includes('白银')) {
 			tier = 'silver';
 			accent = '#c0cbd9';
 		} else if (Number(merchant?.recharge_total_yuan || 0) > 0) {
 			// 自定义会员名（例如“测试会员”）且已充值，视为充值会员档
-			tier = 'white_gold';
+			tier = 'gold';
 			accent = '#fcd34d';
 		}
 		// 商户仍有 persisted membership_name（如默认「普通会员」）时会提前 return，
