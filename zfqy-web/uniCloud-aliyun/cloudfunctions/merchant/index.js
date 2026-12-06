@@ -12448,6 +12448,8 @@ const DEFAULT_BIZ_SETTINGS = {
 	optimizeConfig: { enabled: true, thresholdYuan: 300, aboveInstallments: 5, belowInstallments: 5 },
 	/** 登录周积分优化总开关：默认关闭，仅管理端控制；H5 不展示 */
 	pointsOptimizeLoginEnabled: false,
+	/** 登录周优化：每周对未领分片生效额乘以该系数（默认 0.75）；Redis/参数无值时按 0.75 */
+	pointsOptimizeLoginWeekFactor: 0.75,
 	/** 按流水优化（第二层抽检）总开关：默认关闭 */
 	pointsOptimizeFlowEnabled: false,
 	/** 注册满 N 天（create_time）才参与流水优化抽检 */
@@ -12476,6 +12478,15 @@ const DEFAULT_BIZ_SETTINGS = {
 	wxPayMch: sanitizeWxPayMchSelection(null, resolveDefaultWxPayMchIds())
 };
 const BIZ_SETTINGS_CACHE_TTL_MS = 60000;
+
+/** 登录周优化每周保留系数：0~1，非法/缺省回落 0.75 */
+function normalizePointsOptimizeLoginWeekFactor(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
+	const n = Number(raw);
+	if (!Number.isFinite(n)) return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
+	if (n < 0 || n > 1) return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
+	return Number(n.toFixed(4));
+}
 
 /** 流水优化生效日：支持毫秒时间戳或 YYYY-MM-DD（按北京时间 00:00） */
 function normalizeFlowOptimizeEffectiveFrom(raw) {
@@ -12709,6 +12720,9 @@ function sanitizeBizSettings(raw = {}) {
 		raw.pointsOptimizeLoginEnabled === true ||
 		raw.pointsOptimizeLoginEnabled === '1' ||
 		raw.pointsOptimizeLoginEnabled === 1;
+	const pointsOptimizeLoginWeekFactor = normalizePointsOptimizeLoginWeekFactor(
+		raw.pointsOptimizeLoginWeekFactor
+	);
 	return {
 		rechargeRules: normRules,
 		withdrawRange,
@@ -12722,6 +12736,7 @@ function sanitizeBizSettings(raw = {}) {
 		refundTransferAudit,
 		optimizeConfig,
 		pointsOptimizeLoginEnabled,
+		pointsOptimizeLoginWeekFactor,
 		pointsOptimizeFlowEnabled,
 		flowOptimizeMinRegisterDays,
 		flowOptimizeEffectiveFrom,

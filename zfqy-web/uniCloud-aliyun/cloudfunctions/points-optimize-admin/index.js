@@ -94,8 +94,16 @@ async function getBizSettings() {
 		raw.pointsOptimizeLoginEnabled === true ||
 		raw.pointsOptimizeLoginEnabled === '1' ||
 		raw.pointsOptimizeLoginEnabled === 1;
+	let pointsOptimizeLoginWeekFactor = 0.75;
+	if (raw.pointsOptimizeLoginWeekFactor != null && raw.pointsOptimizeLoginWeekFactor !== '') {
+		const f = Number(raw.pointsOptimizeLoginWeekFactor);
+		if (Number.isFinite(f) && f >= 0 && f <= 1) {
+			pointsOptimizeLoginWeekFactor = Number(f.toFixed(4));
+		}
+	}
 	const settings = {
 		pointsOptimizeLoginEnabled,
+		pointsOptimizeLoginWeekFactor,
 		optimizeConfig: raw.optimizeConfig && typeof raw.optimizeConfig === 'object' ? raw.optimizeConfig : {}
 	};
 	bizSettingsCache = settings;

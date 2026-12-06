@@ -353,8 +353,8 @@
 			<view class="card">
 				<view class="card-title">5.1）登录周积分优化总开关</view>
 				<text class="card-tip">
-					关闭时不执行登录周待返优化；开启后按设计对未领分期待返各片每周 ×0.75。白名单商户不受影响。H5
-					不展示本开关。默认关闭。
+					关闭时不执行登录周待返优化；开启后对未领分期待返各片按「每周保留系数」连乘（向下取分）。白名单商户不受影响。H5
+					不展示本开关。默认关闭。保存后写入 Redis，执行时以 Redis 为准；无值则按 0.75。
 				</text>
 				<view class="ui-style-opts">
 					<button
@@ -375,6 +375,19 @@
 				<text class="ui-style-current">
 					当前：{{ form.pointsOptimizeLoginEnabled ? '已开启' : '已关闭' }}
 				</text>
+				<view class="form-grid" style="margin-top: 12px">
+					<view class="field">
+						<text class="label">每周保留系数（0~1）</text>
+						<uni-easyinput
+							v-model="form.pointsOptimizeLoginWeekFactor"
+							type="digit"
+							placeholder="默认 0.75"
+						/>
+						<text class="field-hint">
+							例：0.75=每周保留 75%（约砍 25%）；非法值保存时回落为 0.75。
+						</text>
+					</view>
+				</view>
 			</view>
 
 			<view class="card">
@@ -447,6 +460,7 @@ const defaultForm = () => ({
 	withdrawFeeYuan: 3,
 	optimizeConfig: { thresholdYuan: 300, aboveInstallments: 5, belowInstallments: 5 },
 	pointsOptimizeLoginEnabled: false,
+	pointsOptimizeLoginWeekFactor: 0.75,
 	pointsOptimizeFlowEnabled: false,
 	flowOptimizeMinRegisterDays: 30,
 	flowOptimizeEffectiveFromDate: '',
@@ -738,6 +752,11 @@ export default {
 				merged.wxPayMch = Object.assign(defaultWxPayMch(), merged.wxPayMch || {});
 				merged.h5UiStyle = String(merged.h5UiStyle || 'A').toUpperCase() === 'B' ? 'B' : 'A';
 				merged.pointsOptimizeLoginEnabled = !!merged.pointsOptimizeLoginEnabled;
+				{
+					const f = Number(merged.pointsOptimizeLoginWeekFactor);
+					merged.pointsOptimizeLoginWeekFactor =
+						Number.isFinite(f) && f >= 0 && f <= 1 ? Number(f.toFixed(4)) : 0.75;
+				}
 				merged.pointsOptimizeFlowEnabled = !!merged.pointsOptimizeFlowEnabled;
 				merged.flowOptimizeMinRegisterDays = Math.max(
 					0,

@@ -45,7 +45,7 @@ function floor2(n) {
 
 function isAutoOptimizableSlice(s) {
 	if (!s) return false;
-	// 仅「后续不优化」跳过；有人工金额仍按生效值参与 ×0.75
+	// 仅「后续不优化」跳过；有人工金额仍按生效值参与每周系数乘算
 	if (s.opt_skip) return false;
 	return true;
 }
@@ -157,6 +157,15 @@ function createPointsOptimizeApi(deps) {
 	async function isLoginOptimizeEnabled() {
 		const biz = await getBizSettings();
 		return biz && biz.pointsOptimizeLoginEnabled === true;
+	}
+
+	/** 每周保留系数：优先 Redis/业务参数，缺省或非法回落 0.75 */
+	function resolveLoginWeekFactor(biz) {
+		const raw = biz && biz.pointsOptimizeLoginWeekFactor;
+		if (raw == null || raw === '') return 0.75;
+		const n = Number(raw);
+		if (!Number.isFinite(n) || n < 0 || n > 1) return 0.75;
+		return Number(n.toFixed(4));
 	}
 
 	/** 按商户拉片：强制 merchant_user_id 等值条件 + 分页，避免慢查 */
@@ -396,7 +405,7 @@ function createPointsOptimizeApi(deps) {
 	/**
 	 * 理论分片 → 账本 original。
 	 * 已砍过的系统金额不抬回原始值；原始金额上涨时，把涨出的差额加到系统金额（有人工则一并加上），
-	 * 之后的周优化按加完后的生效值继续 ×0.75。原始下降且低于系统时，系统封顶为新原始。
+	 * 之后的周优化按加完后的生效值继续 × 配置系数。原始下降且低于系统时，系统封顶为新原始。
 	 * 仅处理该商户，交易查询带 user_id 条件。
 	 */
 	async function reconcileOriginal(merchant, options = {}) {
@@ -593,18 +602,19 @@ function createPointsOptimizeApi(deps) {
 	}
 
 	/**
-	 * 一周优化：每片（自动片）各自 ×0.75，向下取到分。
-	 * 例：7.6/7.6/7.6 → 5.7/5.7/5.7 → 4.27/4.27/4.27
-	 * 勾选「后续不优化」的片不参与；有人工金额的片按当前生效值继续 ×0.75（砍后清人工，以系统值为准）。
+	 * 一周优化：每片（自动片）各自 × weekFactor（默认 0.75），向下取到分。
+	 * 例：系数 0.75 时 7.6/7.6/7.6 → 5.7/5.7/5.7 → 4.27/4.27/4.27
+	 * 勾选「后续不优化」的片不参与；有人工金额的片按当前生效值继续乘系数（砍后清人工，以系统值为准）。
 	 */
-	function applyOneWeekCutInMemory(autoSlices) {
+	function applyOneWeekCutInMemory(autoSlices, weekFactor = 0.75) {
+		const factor = resolveLoginWeekFactor({ pointsOptimizeLoginWeekFactor: weekFactor });
 		const diffs = [];
 		let beforeTotal = 0;
 		for (const s of autoSlices || []) {
 			const cur = effectiveOf(s);
 			beforeTotal = floor2(beforeTotal + cur);
 			if (!(cur > 0)) continue;
-			const nextSys = floor2(cur * 0.75);
+			const nextSys = floor2(cur * factor);
 			if (nextSys === cur) continue;
 			diffs.push({
 				_id: s._id,
@@ -665,7 +675,9 @@ function createPointsOptimizeApi(deps) {
 				slices = [];
 			}
 		}
-		// 稳定排序：target、source、index（每片等比 ×0.75，不再从尾部扣）
+		const bizForFactor = options.biz || (await getBizSettings());
+		const weekFactor = resolveLoginWeekFactor(bizForFactor);
+		// 稳定排序：target、source、index（每片等比 × weekFactor，不再从尾部扣）
 		slices.sort((a, b) => {
 			const c1 = String(a.target_ym).localeCompare(String(b.target_ym));
 			if (c1) return c1;
@@ -680,7 +692,7 @@ function createPointsOptimizeApi(deps) {
 		const allDiffs = [];
 
 		for (let w = applied + 1; w <= dueWeeks; w += 1) {
-			const { diffs, beforeTotal, afterTotal, cutTotal } = applyOneWeekCutInMemory(autoSlices);
+			const { diffs, beforeTotal, afterTotal, cutTotal } = applyOneWeekCutInMemory(autoSlices, weekFactor);
 			totalCut = floor2(totalCut + cutTotal);
 			allDiffs.push(...diffs);
 			if (!dryRun) {
@@ -694,6 +706,7 @@ function createPointsOptimizeApi(deps) {
 					before_total: beforeTotal,
 					after_total: afterTotal,
 					cut_total: cutTotal,
+					week_factor: weekFactor,
 					slice_diffs: diffs.slice(0, 200),
 					anchor_ts: anchorTsOf(merchant),
 					idle_days: idleDaysOf(merchant, now),
@@ -743,7 +756,7 @@ function createPointsOptimizeApi(deps) {
 	}
 
 	/**
-	 * 测试专用：忽略登录闲置 / 总开关，对指定商户强制砍 1 周（各自动片 ×0.75）。
+	 * 测试专用：忽略登录闲置 / 总开关，对指定商户强制砍 1 周（各自动片 × 配置系数，默认 0.75）。
 	 * 白名单商户与正式执行一致：跳过不砍。
 	 * 每点一次只砍一周；会推进 points_opt_week_applied，写 sim 日志。
 	 * 已有未领自动片时跳过全量对账（避免大户扫流水+逐条写库超时）；无账本时才对账。
@@ -768,6 +781,8 @@ function createPointsOptimizeApi(deps) {
 		}
 
 		const operator = getOperator(event);
+		const biz = await getBizSettings();
+		const weekFactor = resolveLoginWeekFactor(biz);
 		const now = nowTs();
 		const applied = Math.max(0, Number(merchant.points_opt_week_applied || 0) || 0);
 		const nextApplied = applied + 1;
@@ -816,7 +831,7 @@ function createPointsOptimizeApi(deps) {
 			};
 		}
 
-		const { diffs, beforeTotal, afterTotal, cutTotal } = applyOneWeekCutInMemory(autoSlices);
+		const { diffs, beforeTotal, afterTotal, cutTotal } = applyOneWeekCutInMemory(autoSlices, weekFactor);
 		await addLog({
 			action: 'login_week_sim',
 			merchant_user_id: merchantUserId,
@@ -826,13 +841,14 @@ function createPointsOptimizeApi(deps) {
 			before_total: beforeTotal,
 			after_total: afterTotal,
 			cut_total: cutTotal,
+			week_factor: weekFactor,
 			slice_diffs: diffs.slice(0, 200),
 			anchor_ts: anchorTsOf(merchant),
 			idle_days: idleDaysOf(merchant, now),
 			due_weeks: calcDueWeeks(merchant, now),
 			remark: reconciled
-				? '模拟砍一周（含对账；忽略登录闲置/总开关；白名单跳过）'
-				: '模拟砍一周（跳过对账；忽略登录闲置/总开关；白名单跳过）',
+				? `模拟砍一周×${weekFactor}（含对账；忽略登录闲置/总开关；白名单跳过）`
+				: `模拟砍一周×${weekFactor}（跳过对账；忽略登录闲置/总开关；白名单跳过）`,
 			dry_run: false
 		});
 		await applySliceDiffsToDb(diffs, autoSlices, now);
