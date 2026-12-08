@@ -1,0 +1,17 @@
+[
+	{
+		"IndexName": "day_key",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "day_key", "Direction": "1" }],
+			"MgoIsUnique": true,
+			"MgoIsSparse": false
+		}
+	},
+	{
+		"IndexName": "update_time_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "update_time", "Direction": "-1", "Type": "long" }],
+			"MgoIsUnique": false
+		}
+	}
+]

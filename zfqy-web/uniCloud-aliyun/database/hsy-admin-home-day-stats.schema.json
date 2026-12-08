@@ -1,0 +1,65 @@
+{
+	"bsonType": "object",
+	"required": ["day_key", "create_time", "update_time"],
+	"permission": { "read": true, "create": true, "update": true, "delete": false },
+	"properties": {
+		"_id": { "description": "主键" },
+		"day_key": {
+			"bsonType": "string",
+			"description": "自然日 YYYY-MM-DD（北京）或 __alltime__",
+			"trim": "both"
+		},
+		"flow_amount": {
+			"bsonType": "number",
+			"description": "当日绑定机具总刷卡金额",
+			"default": 0
+		},
+		"trade_count": {
+			"bsonType": "number",
+			"description": "当日交易笔数",
+			"default": 0
+		},
+		"trade_type": {
+			"bsonType": "object",
+			"description": "交易类型分桶：06/31/05/04/02/01/other → { count, amount }",
+			"default": {}
+		},
+		"bind_count": {
+			"bsonType": "number",
+			"description": "当日新增绑定商户数",
+			"default": 0
+		},
+		"recharge_merchant_count": {
+			"bsonType": "number",
+			"description": "当日成功充值去重商户数",
+			"default": 0
+		},
+		"recharge_amount": {
+			"bsonType": "number",
+			"description": "当日充值金额（元）",
+			"default": 0
+		},
+		"refund_amount": {
+			"bsonType": "number",
+			"description": "当日退款金额（元）",
+			"default": 0
+		},
+		"exchange_count": {
+			"bsonType": "number",
+			"description": "当日已到账提现笔数",
+			"default": 0
+		},
+		"exchange_net_amount": {
+			"bsonType": "number",
+			"description": "当日已到账提现 payable 合计",
+			"default": 0
+		},
+		"source": {
+			"bsonType": "string",
+			"description": "daily | month_correct | backfill | meta",
+			"default": "daily"
+		},
+		"create_time": { "bsonType": "timestamp" },
+		"update_time": { "bsonType": "timestamp" }
+	}
+}

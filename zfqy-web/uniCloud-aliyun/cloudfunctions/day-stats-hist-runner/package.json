@@ -1,0 +1,19 @@
+{
+	"name": "day-stats-hist-runner",
+	"version": "1.0.0",
+	"description": "每分钟自动接力首页数据统计历史回填，无需手工反复 tick",
+	"main": "index.js",
+	"dependencies": {},
+	"cloudfunction-config": {
+		"concurrency": 1,
+		"memorySize": 512,
+		"timeout": 300,
+		"triggers": [
+			{
+				"name": "dayStatsHistRunner",
+				"type": "timer",
+				"config": "0 * * * * * *"
+			}
+		]
+	}
+}

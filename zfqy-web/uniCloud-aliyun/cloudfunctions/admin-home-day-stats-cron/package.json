@@ -1,0 +1,19 @@
+{
+	"name": "admin-home-day-stats-cron",
+	"version": "1.0.0",
+	"description": "每天 00:30 起分批写入首页按天统计，并在月初校正上月",
+	"main": "index.js",
+	"dependencies": {},
+	"cloudfunction-config": {
+		"concurrency": 1,
+		"memorySize": 512,
+		"timeout": 300,
+		"triggers": [
+			{
+				"name": "adminHomeDayStatsNightly",
+				"type": "timer",
+				"config": "0 */5 0-6 * * * *"
+			}
+		]
+	}
+}
