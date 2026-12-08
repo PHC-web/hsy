@@ -2,7 +2,8 @@
 
 // 管理端首页统计 Redis 预热。
 // 阿里云定时触发器（控制台粘贴整段）：["cron:0 */15 * * * *"]
-// 超时建议 ≥ 300s；写入 merchant：preview / summary / withdrawTop / pendingFrozen / withdrawRate / trend
+// 超时建议 ≥ 300s；写入 merchant：preview / summary / withdrawTop / pendingFrozen / withdrawRate
+// trend 仅从按天落库轻量拼装，不再实时扫交易大表。
 
 async function callMerchant(action, data = {}) {
 	const res = await uniCloud.callFunction({
@@ -45,7 +46,6 @@ exports.main = async (event) => {
 		summary.withdrawTop = !!(base.data && base.data.withdrawTop);
 		summary.pendingFrozen = !!(base.data && base.data.pendingFrozen);
 
-		// 月度提现率单独刷：依赖 pendingFrozen 缓存，且可能扫 1～2 个自然月流水
 		const wr = await callMerchant('adminHomeCacheRefresh', {
 			parts: ['withdrawRate']
 		});
@@ -54,39 +54,12 @@ exports.main = async (event) => {
 			console.error('[admin-home-cache-cron] withdrawRate fail', wr && wr.message);
 		}
 
-		// 临时关闭：首页「数据统计」趋势/历史累计聚合（与 merchant ADMIN_HOME_TREND_STATS_DISABLED 对齐）
-		const TREND_STATS_DISABLED = true;
-		if (TREND_STATS_DISABLED) {
-			summary.trendAllTime = true;
-			summary.trends = { today: true, week: true, month: true, '30d': true, skipped: true };
-			const baseOk =
-				summary.preview &&
-				summary.summary &&
-				summary.withdrawTop &&
-				summary.pendingFrozen &&
-				summary.withdrawRate;
-			return {
-				code: baseOk ? 0 : 207,
-				message: baseOk ? 'ok_trend_disabled' : 'partial',
-				data: summary
-			};
-		}
-
-		const rangeTypes = ['today', 'week', 'month', '30d'];
-		// 先刷历史累计交易聚合（供各区间复用），再分次刷区间，避免单次超网关超时
-		const allTimeRet = await callMerchant('adminHomeCacheRefresh', {
-			parts: ['trendAllTime'],
-			refreshAllTime: true
+		const rangeTypes = ['week', 'month', '30d'];
+		const tr = await callMerchant('adminHomeCacheRefresh', {
+			parts: ['trend'],
+			rangeTypes
 		});
-		summary.trendAllTime = !!(allTimeRet && allTimeRet.code === 0 && allTimeRet.data && allTimeRet.data.trendAllTime);
-		if (!summary.trendAllTime) {
-			console.error('[admin-home-cache-cron] trendAllTime fail', allTimeRet && allTimeRet.message);
-		}
 		for (const rangeType of rangeTypes) {
-			const tr = await callMerchant('adminHomeCacheRefresh', {
-				parts: ['trend'],
-				rangeTypes: [rangeType]
-			});
 			const ok = !!(tr && tr.code === 0 && tr.data && tr.data.trends && tr.data.trends[rangeType]);
 			summary.trends[rangeType] = ok;
 			if (!ok) {

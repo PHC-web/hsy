@@ -91,10 +91,10 @@
 									<button class="act-btn act-btn--slice" @click="openPointsSlices(item)">优化调整</button>
 									<button
 										class="act-btn"
-										:class="(item.pointsOptWhitelist || item.pointsFlowOptWhitelist) ? 'act-btn--wl-on' : 'act-btn--wl'"
+										:class="(item.pointsOptWhitelist || item.pointsFlowOptWhitelist || item.withdrawDailyCapWhitelistActive) ? 'act-btn--wl-on' : 'act-btn--wl'"
 										@click="openOptimizeWhitelist(item)"
 									>
-										优化白名单
+										白名单
 									</button>
 									<button class="act-btn act-btn--device" @click="openDeviceManage(item)">机具维护</button>
 									<button v-if="canAdjustMembership(item)" class="act-btn act-btn--member" @click="openMembershipAdjust(item)">会员调整</button>
@@ -477,21 +477,58 @@
 		</uni-popup>
 		<uni-popup ref="optWhitelistPopup" type="center">
 			<view class="opt-wl-panel">
-				<view class="opt-wl-title">优化白名单</view>
-				<view class="opt-wl-hint">{{ optWlForm.name || optWlForm.userId }}</view>
-				<view class="opt-wl-row">
-					<text>登录周白名单</text>
-					<switch :checked="optWlForm.login" @change="onOptWlLoginChange" />
+				<view class="opt-wl-hd">
+					<text class="opt-wl-title">白名单</text>
+					<text class="opt-wl-hint">{{ optWlForm.name || optWlForm.userId }}</text>
 				</view>
-				<view class="opt-wl-desc">开启后不受「按登录时间优化」砍分影响（已砍金额不恢复）。</view>
-				<view class="opt-wl-row">
-					<text>流水优化白名单</text>
-					<switch :checked="optWlForm.flow" @change="onOptWlFlowChange" />
+
+				<view class="opt-wl-body">
+					<view class="opt-wl-card">
+						<view class="opt-wl-row">
+							<text class="opt-wl-label">登录周白名单</text>
+							<switch :checked="optWlForm.login" @change="onOptWlLoginChange" />
+						</view>
+						<text class="opt-wl-desc">开启后不受「按登录时间优化」砍分影响（已砍金额不恢复）。</text>
+					</view>
+
+					<view class="opt-wl-card">
+						<view class="opt-wl-row">
+							<text class="opt-wl-label">流水优化白名单</text>
+							<switch :checked="optWlForm.flow" @change="onOptWlFlowChange" />
+						</view>
+						<text class="opt-wl-desc">开启后新入账不进入流水优化抽检；仍可能进 §4 风控。不加白不会自动放行已待审单。</text>
+					</view>
+
+					<view class="opt-wl-card" :class="{ 'opt-wl-card--on': optWlForm.dailyCap }">
+						<view class="opt-wl-row">
+							<text class="opt-wl-label">日盘限额白名单</text>
+							<switch :checked="optWlForm.dailyCap" @change="onOptWlDailyCapChange" />
+						</view>
+						<text class="opt-wl-desc">开启后不受「全平台日盘提现额度」限制；仍受工作日时段与个人日/周上限约束。</text>
+						<view v-if="optWlForm.dailyCap" class="opt-wl-daily-cap">
+							<label class="opt-wl-chk" @click="optWlForm.dailyPermanent = !optWlForm.dailyPermanent">
+								<checkbox :checked="!!optWlForm.dailyPermanent" />
+								<text>永久有效</text>
+							</label>
+							<template v-if="!optWlForm.dailyPermanent">
+								<picker mode="date" :value="optWlForm.dailyStart" @change="onOptWlDailyStart">
+									<view class="opt-wl-picker">开始 {{ optWlForm.dailyStart || '选日期' }}</view>
+								</picker>
+								<picker mode="date" :value="optWlForm.dailyEnd" @change="onOptWlDailyEnd">
+									<view class="opt-wl-picker">结束 {{ optWlForm.dailyEnd || '选日期' }}</view>
+								</picker>
+							</template>
+						</view>
+					</view>
+
+					<view class="opt-wl-remark-wrap">
+						<text class="opt-wl-remark-label">备注</text>
+						<input v-model.trim="optWlForm.remark" class="opt-wl-remark" placeholder="加入时可选" />
+					</view>
 				</view>
-				<view class="opt-wl-desc">开启后新入账不进入流水优化抽检；仍可能进 §4 风控。不加白不会自动放行已待审单。</view>
-				<input v-model.trim="optWlForm.remark" class="opt-wl-remark" placeholder="备注（加入时可选）" />
+
 				<view class="opt-wl-actions">
-					<button size="mini" @click="closeOptimizeWhitelist">取消</button>
+					<button size="mini" class="opt-wl-btn-cancel" @click="closeOptimizeWhitelist">取消</button>
 					<button size="mini" type="primary" :loading="optWlSaving" @click="saveOptimizeWhitelist">保存</button>
 				</view>
 			</view>
@@ -638,9 +675,17 @@ export default {
 				name: '',
 				login: false,
 				flow: false,
+				dailyCap: false,
+				dailyPermanent: true,
+				dailyStart: '',
+				dailyEnd: '',
 				remark: '',
 				origLogin: false,
-				origFlow: false
+				origFlow: false,
+				origDailyCap: false,
+				origDailyPermanent: true,
+				origDailyStart: '',
+				origDailyEnd: ''
 			},
 			sliceList: []
 		};
@@ -1845,18 +1890,35 @@ export default {
 			s.optSkip = next;
 			uni.showToast({ title: res.message || '已更新', icon: 'none' });
 		},
+		todayYmd() {
+			const d = new Date();
+			const p = (n) => String(n).padStart(2, '0');
+			return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+		},
 		openOptimizeWhitelist(item) {
 			if (!item) return;
 			const uid = item.userId || item.id;
 			if (!uid) return;
+			const dailyCap = !!item.withdrawDailyCapWhitelist;
+			const dailyPermanent = item.withdrawDailyCapWhitelistPermanent !== false;
+			const dailyStart = item.withdrawDailyCapWhitelistStart || this.todayYmd();
+			const dailyEnd = item.withdrawDailyCapWhitelistEnd || '';
 			this.optWlForm = {
 				userId: uid,
 				name: String(item.wxUser || '').replace(/\n/g, ' / ') || uid,
 				login: !!item.pointsOptWhitelist,
 				flow: !!item.pointsFlowOptWhitelist,
+				dailyCap,
+				dailyPermanent: dailyCap ? dailyPermanent : true,
+				dailyStart,
+				dailyEnd,
 				remark: '',
 				origLogin: !!item.pointsOptWhitelist,
-				origFlow: !!item.pointsFlowOptWhitelist
+				origFlow: !!item.pointsFlowOptWhitelist,
+				origDailyCap: dailyCap,
+				origDailyPermanent: dailyCap ? dailyPermanent : true,
+				origDailyStart: dailyStart,
+				origDailyEnd: dailyEnd
 			};
 			this.$refs.optWhitelistPopup && this.$refs.optWhitelistPopup.open();
 		},
@@ -1866,6 +1928,18 @@ export default {
 		onOptWlFlowChange(e) {
 			this.optWlForm.flow = !!(e && e.detail && e.detail.value);
 		},
+		onOptWlDailyCapChange(e) {
+			this.optWlForm.dailyCap = !!(e && e.detail && e.detail.value);
+			if (this.optWlForm.dailyCap && !this.optWlForm.dailyStart) {
+				this.optWlForm.dailyStart = this.todayYmd();
+			}
+		},
+		onOptWlDailyStart(e) {
+			this.optWlForm.dailyStart = e.detail.value;
+		},
+		onOptWlDailyEnd(e) {
+			this.optWlForm.dailyEnd = e.detail.value;
+		},
 		closeOptimizeWhitelist() {
 			if (this.$refs.optWhitelistPopup) this.$refs.optWhitelistPopup.close();
 		},
@@ -1873,6 +1947,10 @@ export default {
 			const f = this.optWlForm || {};
 			const uid = f.userId;
 			if (!uid) return;
+			if (f.dailyCap && !f.dailyPermanent && !f.dailyEnd) {
+				uni.showToast({ title: '请选择日盘白名单结束日期，或勾选永久', icon: 'none' });
+				return;
+			}
 			this.optWlSaving = true;
 			try {
 				const remark = String(f.remark || '').trim();
@@ -1898,6 +1976,41 @@ export default {
 					if (res.code !== 0) {
 						uni.showToast({ title: res.message || '流水优化白名单更新失败', icon: 'none' });
 						return;
+					}
+				}
+				const dailyChanged =
+					!!f.dailyCap !== !!f.origDailyCap ||
+					(!!f.dailyCap &&
+						(!!f.dailyPermanent !== !!f.origDailyPermanent ||
+							String(f.dailyStart || '') !== String(f.origDailyStart || '') ||
+							String(f.dailyEnd || '') !== String(f.origDailyEnd || '')));
+				if (dailyChanged) {
+					if (f.dailyCap) {
+						const res = await this.$request(
+							'withdrawDailyCapWhitelistAdd',
+							{
+								merchantUserId: uid,
+								remark,
+								permanent: !!f.dailyPermanent,
+								startDate: f.dailyStart,
+								endDate: f.dailyEnd
+							},
+							{ functionName: 'merchant' }
+						);
+						if (res.code !== 0) {
+							uni.showToast({ title: res.message || '日盘限额白名单更新失败', icon: 'none' });
+							return;
+						}
+					} else {
+						const res = await this.$request(
+							'withdrawDailyCapWhitelistRemove',
+							{ merchantUserId: uid },
+							{ functionName: 'merchant' }
+						);
+						if (res.code !== 0) {
+							uni.showToast({ title: res.message || '日盘限额白名单移出失败', icon: 'none' });
+							return;
+						}
 					}
 				}
 				uni.showToast({ title: '已保存', icon: 'success' });
@@ -2806,51 +2919,124 @@ export default {
 }
 
 .opt-wl-panel {
-	width: 360px;
-	max-width: 90vw;
-	padding: 16px;
+	width: 420px;
+	max-width: 92vw;
+	max-height: 85vh;
+	display: flex;
+	flex-direction: column;
 	background: #fff;
-	border-radius: 10px;
+	border-radius: 12px;
 	box-sizing: border-box;
+	overflow: hidden;
+}
+.opt-wl-hd {
+	padding: 16px 16px 12px;
+	border-bottom: 1px solid #eef0f3;
 }
 .opt-wl-title {
-	font-weight: 600;
-	font-size: 15px;
-	margin-bottom: 6px;
+	display: block;
+	font-weight: 700;
+	font-size: 16px;
+	color: #1f2937;
+	line-height: 1.3;
 }
 .opt-wl-hint {
+	display: block;
+	margin-top: 4px;
 	font-size: 12px;
 	color: #909399;
-	margin-bottom: 12px;
+	line-height: 1.4;
 	word-break: break-all;
+}
+.opt-wl-body {
+	padding: 12px 16px;
+	overflow-y: auto;
+	flex: 1;
+}
+.opt-wl-card {
+	padding: 12px;
+	margin-bottom: 10px;
+	background: #f8fafc;
+	border: 1px solid #eef0f3;
+	border-radius: 10px;
+}
+.opt-wl-card--on {
+	background: #f0f7ff;
+	border-color: #d6e8ff;
 }
 .opt-wl-row {
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
-	margin-top: 8px;
-	font-size: 13px;
+	gap: 12px;
+}
+.opt-wl-label {
+	font-size: 14px;
+	font-weight: 600;
+	color: #303133;
+	line-height: 1.3;
 }
 .opt-wl-desc {
+	display: block;
+	margin-top: 6px;
 	font-size: 12px;
 	color: #909399;
-	line-height: 1.5;
-	margin: 4px 0 8px;
+	line-height: 1.55;
+}
+.opt-wl-daily-cap {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	align-items: center;
+	margin-top: 10px;
+	padding-top: 10px;
+	border-top: 1px dashed #dbe4f0;
+}
+.opt-wl-chk {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 12px;
+	color: #606266;
+}
+.opt-wl-picker {
+	height: 30px;
+	line-height: 30px;
+	padding: 0 10px;
+	border: 1px solid #dcdfe6;
+	border-radius: 6px;
+	font-size: 12px;
+	color: #606266;
+	background: #fff;
+}
+.opt-wl-remark-wrap {
+	margin-top: 2px;
+}
+.opt-wl-remark-label {
+	display: block;
+	margin-bottom: 6px;
+	font-size: 12px;
+	color: #606266;
 }
 .opt-wl-remark {
 	width: 100%;
-	margin-top: 8px;
-	padding: 8px;
+	padding: 9px 10px;
 	border: 1px solid #dcdfe6;
-	border-radius: 6px;
+	border-radius: 8px;
 	font-size: 13px;
+	background: #fff;
 	box-sizing: border-box;
 }
 .opt-wl-actions {
 	display: flex;
 	justify-content: flex-end;
 	gap: 8px;
-	margin-top: 14px;
+	padding: 12px 16px 16px;
+	border-top: 1px solid #eef0f3;
+	background: #fff;
+}
+.opt-wl-btn-cancel {
+	margin: 0;
 }
 
 .act-btn--device {

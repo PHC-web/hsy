@@ -39,6 +39,8 @@ const refundClawback = require('./refund-clawback.js');
 const redisH5 = require('./redis-h5.js');
 const { tradeMemberBucketForMerchant } = require('./trade-member-bucket.js');
 const adminHomeWithdrawRate = require('./admin-home-withdraw-rate.js');
+const withdrawDailyCapMod = require('./withdraw-daily-cap.js');
+const adminHomeDayStatsMod = require('./admin-home-day-stats.js');
 /** Redis 键：与云函数多实例共享热点，未开通 Redis 时自动跳过 */
 const REDIS_KEY_QUOTA_PKGS = 'hsy:h5:quota:pkgs';
 const REDIS_KEY_PRODUCTS = 'hsy:products:list';
@@ -81,12 +83,9 @@ const REDIS_EX_ADMIN_HOME_LAST_SEC = 7 * 24 * 3600;
 const REDIS_EX_ADMIN_MEMBERSHIP_TIER_SEC = 1800;
 const ADMIN_HOME_SUMMARY_CACHE_MS = 45000;
 const ADMIN_MEMBERSHIP_TIER_CACHE_MS = 180000;
-const ADMIN_HOME_TREND_RANGE_TYPES = ['today', 'week', 'month', '30d'];
-/**
- * 临时关闭首页「数据统计」图表服务端统计（避免慢查询 / 网关超时）。
- * 前端图表 UI 保留，返回空序列；后续优化完成后改为 false 即可恢复。
- */
-const ADMIN_HOME_TREND_STATS_DISABLED = true;
+const ADMIN_HOME_TREND_RANGE_TYPES = ['week', 'month', '30d'];
+/** 首页趋势改为按天落库拼装；不再对交易大表做区间实时聚合 */
+const ADMIN_HOME_TREND_STATS_DISABLED = false;
 
 function redisKeyAdminHomeTrend(rangeType) {
 	const t = String(rangeType || '30d').trim() || '30d';
@@ -1017,6 +1016,10 @@ async function listMerchants(data) {
 					agreement_sign_device: true,
 					points_opt_whitelist: true,
 					points_flow_opt_whitelist: true,
+					withdraw_daily_cap_whitelist: true,
+					withdraw_daily_cap_whitelist_permanent: true,
+					withdraw_daily_cap_whitelist_start: true,
+					withdraw_daily_cap_whitelist_end: true,
 					upgrade_points_cleared_at: true
 				})
 				.get(),
@@ -1106,7 +1109,22 @@ async function listMerchants(data) {
 			agreementSignedIp: safeText(item.agreement_signed_ip, 80) || '',
 			agreementSignDevice: safeText(item.agreement_sign_device, 320) || '',
 			pointsOptWhitelist: !!item.points_opt_whitelist,
-			pointsFlowOptWhitelist: !!item.points_flow_opt_whitelist
+			pointsFlowOptWhitelist: !!item.points_flow_opt_whitelist,
+			withdrawDailyCapWhitelist: !!item.withdraw_daily_cap_whitelist,
+			withdrawDailyCapWhitelistPermanent:
+				item.withdraw_daily_cap_whitelist_permanent === true ||
+				!Number(item.withdraw_daily_cap_whitelist_end || 0),
+			withdrawDailyCapWhitelistStart: withdrawDailyCapMod.formatYmdNumber(
+				item.withdraw_daily_cap_whitelist_start
+			),
+			withdrawDailyCapWhitelistEnd: withdrawDailyCapMod.formatYmdNumber(
+				item.withdraw_daily_cap_whitelist_end
+			),
+			withdrawDailyCapWhitelistActive: withdrawDailyCapMod.isWithdrawDailyCapWhitelisted(
+				item,
+				nowTs(),
+				shanghaiYMD
+			)
 			};
 		})
 		);
@@ -3904,75 +3922,15 @@ function shHourParts(ts) {
 
 function adminTrendRange(typeRaw) {
 	const type = safeText(typeRaw || '30d', 20) || '30d';
-	const now = new Date();
-	if (type === 'today') {
-		const dayKey = shDayKey(now.getTime());
-		const startTs = new Date(`${dayKey}T00:00:00+08:00`).getTime();
-		const endTs = nowTs();
-		const keys = [];
-		const labels = [];
-		for (let i = 0; i < 24; i += 1) {
-			const h = String(i).padStart(2, '0');
-			keys.push(`${dayKey} ${h}`);
-			labels.push(`${h}:00`);
-		}
-		return { type, bucket: 'hour', startTs, endTs, keys, labels };
-	}
-	if (type === 'week') {
-		const keys = [];
-		const labels = [];
-		for (let i = 6; i >= 0; i -= 1) {
-			const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-			const day = shDayKey(d.getTime());
-			keys.push(day);
-			labels.push(day.slice(5));
-		}
-		return {
-			type,
-			bucket: 'day',
-			startTs: new Date(`${keys[0]}T00:00:00+08:00`).getTime(),
-			endTs: nowTs(),
-			keys,
-			labels
-		};
-	}
-	if (type === 'month') {
-		const cur = shDayKey(now.getTime());
-		const firstDay = `${cur.slice(0, 8)}01`;
-		const keys = [];
-		const labels = [];
-		let p = new Date(`${firstDay}T00:00:00+08:00`).getTime();
-		const nowMs = now.getTime();
-		while (p <= nowMs) {
-			const dk = shDayKey(p);
-			keys.push(dk);
-			labels.push(dk.slice(5));
-			p += 24 * 60 * 60 * 1000;
-		}
-		return {
-			type,
-			bucket: 'day',
-			startTs: new Date(`${firstDay}T00:00:00+08:00`).getTime(),
-			endTs: nowTs(),
-			keys,
-			labels
-		};
-	}
-	const keys = [];
-	const labels = [];
-	for (let i = 29; i >= 0; i -= 1) {
-		const d = new Date(now.getTime() - i * 24 * 60 * 60 * 1000);
-		const day = shDayKey(d.getTime());
-		keys.push(day);
-		labels.push(day.slice(5));
-	}
+	const api = getAdminHomeDayStatsApi();
+	const range = api.buildRangeKeys(type === 'today' ? '30d' : type);
 	return {
-		type: '30d',
+		type: range.type,
 		bucket: 'day',
-		startTs: new Date(`${keys[0]}T00:00:00+08:00`).getTime(),
-		endTs: nowTs(),
-		keys,
-		labels
+		startTs: range.startTs,
+		endTs: range.endTs,
+		keys: range.keys,
+		labels: range.labels
 	};
 }
 
@@ -4840,442 +4798,10 @@ async function adminDashboardTrend30d(data = {}) {
 				return { code: 0, message: 'cache_miss', data: null, cache: 'miss' };
 			}
 		}
-		const startTs = Number(range.startTs || 0);
-		const endTs = Number(range.endTs || now);
-		const _ = db.command;
-		const $ = db.command.aggregate;
-		const cardBase = await buildCardRecordAlignedTradeBaseWhere(_);
-		/** 只按 bind_time 范围查（走 bind_time 索引）；user_id/device_id 在内存过滤，避免误走 user_id 索引扫大文档 */
-		const fetchBoundMerchantsInRange = async () => {
-			const pageSize = 1000;
-			const all = [];
-			let skip = 0;
-			for (;;) {
-				const r = await merchantCollection
-					.where(_.and([{ bind_time: _.gte(startTs) }, { bind_time: _.lte(endTs) }]))
-					.field({ _id: true, user_id: true, bind_time: true, device_id: true })
-					.orderBy('bind_time', 'asc')
-					.skip(skip)
-					.limit(pageSize)
-					.get();
-				const rows = r.data || [];
-				for (const m of rows) {
-					if (!String(m.user_id || '').trim()) continue;
-					if (!String(m.device_id || '').trim()) continue;
-					all.push(m);
-				}
-				if (rows.length < pageSize) break;
-				skip += pageSize;
-				if (skip >= 50000) break;
-			}
-			return { data: all };
-		};
-		const [bindRes, payRes, logRes, wdRes] = await Promise.all([
-			fetchBoundMerchantsInRange(),
-			uniPayOrderCollection
-				.where(
-					_.and([
-						{ type: 'h5_quota_recharge' },
-						{ status: 1 },
-						{ user_order_success: true },
-						{ is_deleted: _.neq(true) },
-						_.or([
-							_.and([{ pay_date: _.gte(startTs) }, { pay_date: _.lte(endTs) }]),
-							_.and([{ create_date: _.gte(startTs) }, { create_date: _.lte(endTs) }])
-						])
-					])
-				)
-				.field({ out_trade_no: true, order_no: true, user_id: true, total_fee: true, pay_date: true, create_date: true })
-				.limit(50000)
-				.get(),
-			operationLogCollection
-				.where(
-					_.and([
-						{ create_time: _.gte(startTs) },
-						{ create_time: _.lte(endTs) },
-						{ is_deleted: _.neq(true) },
-						{ action: 'h5_refund_reset' }
-					])
-				)
-				.field({
-					action: true,
-					create_time: true,
-					refund_final_amount: true,
-					refund_amount: true,
-					platform_no: true
-				})
-				.limit(50000)
-				.get(),
-			withdrawCollection
-				.where(
-					_.and([
-						{ is_deleted: _.neq(true) },
-						{ is_paid: true },
-						{ arrival_status: 'received' },
-						_.or([
-							_.and([{ arrival_time: _.gte(startTs) }, { arrival_time: _.lte(endTs) }]),
-							_.and([{ pay_time: _.gte(startTs) }, { pay_time: _.lte(endTs) }]),
-							_.and([{ create_time: _.gte(startTs) }, { create_time: _.lte(endTs) }])
-						])
-					])
-				)
-				.field({ create_time: true, pay_time: true, arrival_time: true, withdraw_no: true, payable: true, amount: true, fee_tax: true })
-				.limit(50000)
-				.get()
-		]);
-		let allTimeTotalFlow = 0;
-		let allTimeRechargeAmount = 0;
-		let allTimeRefundAmount = 0;
-		let allTimeBindMerchantCount = 0;
-		let allTimeRechargeMerchantCount = 0;
-		let allTimeExchangeCount = 0;
-		let allTimeExchangeNetAmount = 0;
-		let allTimeTradeTypeStats = {};
-		const trendTradeTypeDefs = [
-			{ key: '06', label: '贷记卡(06)' },
-			{ key: '31', label: '白条(31)' },
-			{ key: '05', label: '借记卡(05)' },
-			{ key: '04', label: '银联未优惠(04)' },
-			{ key: '02', label: '微信(02)' },
-			{ key: '01', label: '支付宝(01)' },
-			{ key: 'other', label: '其他(虚拟的)' }
-		];
-		const trendTradeTypeKeySet = new Set(trendTradeTypeDefs.map((x) => x.key));
-		let allTimeTradeCount = 0;
-		const normalizeTrendTradeType = (row = {}) => {
-			const isVirtual = String(row.trade_type || '') === 'virtual';
-			if (isVirtual) return 'other';
-			const code = safeText(row.paychannel || '', 8);
-			if (trendTradeTypeKeySet.has(code)) return code;
-			return 'other';
-		};
 
-		// 区间桶聚合与「轻量全量 KPI」并行，避免串行拉长至网关 60s 超时
-		const bucketPromise = cardBase.ok
-			? adminAggregateTrendBucketTradeStatsCardAligned(cardBase, range, normalizeTrendTradeType)
-			: Promise.resolve(null);
-
-		const allTimeMetaPromise = Promise.all([
-			(async () => {
-				try {
-					const bindCountRes = await merchantCollection.where({ bind_time: _.gt(0) }).count();
-					return Number(bindCountRes.total || bindCountRes.result?.total || 0);
-				} catch (e) {
-					return 0;
-				}
-			})(),
-			(async () => {
-				try {
-					const rechargeAgg = await uniPayOrderCollection
-						.aggregate()
-						.match(
-							_.and([
-								{ type: 'h5_quota_recharge' },
-								{ status: 1 },
-								{ user_order_success: true },
-								{ is_deleted: _.neq(true) },
-								{ out_trade_no: _.exists(true) },
-								{ out_trade_no: _.neq('') }
-							])
-						)
-						.group({
-							_id: '$out_trade_no',
-							amount: $.max('$total_fee')
-						})
-						.group({
-							_id: null,
-							total: $.sum('$amount')
-						})
-						.end();
-					return Number((Number((((rechargeAgg.data || [])[0] || {}).total || 0)) / 100).toFixed(2));
-				} catch (e) {
-					return 0;
-				}
-			})(),
-			(async () => {
-				try {
-					const rechargeMerchantAgg = await uniPayOrderCollection
-						.aggregate()
-						.match(
-							_.and([
-								{ type: 'h5_quota_recharge' },
-								{ status: 1 },
-								{ user_order_success: true },
-								{ is_deleted: _.neq(true) },
-								{ user_id: _.exists(true) },
-								{ user_id: _.neq('') }
-							])
-						)
-						.group({ _id: '$user_id' })
-						.group({ _id: null, total: $.sum(1) })
-						.end();
-					return Number((((rechargeMerchantAgg.data || [])[0] || {}).total || 0));
-				} catch (e) {
-					return 0;
-				}
-			})(),
-			(async () => {
-				try {
-					const refundAgg = await operationLogCollection
-						.aggregate()
-						.match(
-							_.and([
-								{ action: 'h5_refund_reset' },
-								{ is_deleted: _.neq(true) },
-								{ platform_no: _.exists(true) },
-								{ platform_no: _.neq('') }
-							])
-						)
-						.group({
-							_id: '$platform_no',
-							amount: $.max('$refund_final_amount')
-						})
-						.group({
-							_id: null,
-							total: $.sum('$amount')
-						})
-						.end();
-					return Number((((refundAgg.data || [])[0] || {}).total || 0).toFixed(2));
-				} catch (e) {
-					return 0;
-				}
-			})(),
-			(async () => {
-				try {
-					const exchangeAgg = await withdrawCollection
-						.aggregate()
-						.match(
-							_.and([
-								{ is_deleted: _.neq(true) },
-								{ is_paid: true },
-								{ arrival_status: 'received' }
-							])
-						)
-						.group({
-							_id: null,
-							totalCount: $.sum(1),
-							totalNet: $.sum('$payable')
-						})
-						.end();
-					return {
-						count: Number((((exchangeAgg.data || [])[0] || {}).totalCount || 0)),
-						net: Number(Number((((exchangeAgg.data || [])[0] || {}).totalNet || 0)).toFixed(2))
-					};
-				} catch (e) {
-					return { count: 0, net: 0 };
-				}
-			})(),
-			(async () => {
-				if (!cardBase.ok) return { totalAmount: 0, totalCount: 0, rows: [] };
-				try {
-					return await getAdminTrendAllTimeTradeStats(cardBase, {
-						forceRefresh: !!(data && data.refreshAllTime)
-					});
-				} catch (e) {
-					return { totalAmount: 0, totalCount: 0, rows: [] };
-				}
-			})()
-		]);
-
-		const [allTimeMeta, bucketStatsRaw] = await Promise.all([allTimeMetaPromise, bucketPromise]);
-		allTimeBindMerchantCount = allTimeMeta[0];
-		allTimeRechargeAmount = allTimeMeta[1];
-		allTimeRechargeMerchantCount = allTimeMeta[2];
-		allTimeRefundAmount = allTimeMeta[3];
-		allTimeExchangeCount = allTimeMeta[4].count;
-		allTimeExchangeNetAmount = allTimeMeta[4].net;
-		{
-			const allTimeAgg = allTimeMeta[5] || { totalAmount: 0, totalCount: 0, rows: [] };
-			allTimeTotalFlow = Number(allTimeAgg.totalAmount || 0);
-			allTimeTradeCount = Number(allTimeAgg.totalCount || 0);
-			(allTimeAgg.rows || []).forEach((row) => {
-				const amt = Number(row.amount || 0);
-				const cnt = Number(row.count || 0);
-				const k = normalizeTrendTradeType(row);
-				if (!allTimeTradeTypeStats[k]) allTimeTradeTypeStats[k] = { count: 0, amount: 0 };
-				allTimeTradeTypeStats[k].count += cnt;
-				allTimeTradeTypeStats[k].amount += amt;
-			});
-			Object.keys(allTimeTradeTypeStats).forEach((k) => {
-				allTimeTradeTypeStats[k].amount = Number(
-					Number(allTimeTradeTypeStats[k].amount || 0).toFixed(2)
-				);
-			});
-		}
-
-		const dayFlow = {};
-		const dayBind = {};
-		const dayRechargeMerchants = {};
-		const rangeBindMerchants = new Set();
-		const rangeRechargeMerchants = new Set();
-		const dayRechargeAmount = {};
-		const dayRefundAmount = {};
-		const dayExchangeCount = {};
-		const dayExchangeAmount = {};
-		let dayTradeTypeCount = {};
-		let dayTradeTypeAmount = {};
-		let rangeTradeTypeStats = {};
-		let rangeTradeCount = 0;
-		let rangeTradeAmount = 0;
-		range.keys.forEach((d) => {
-			dayFlow[d] = 0;
-			dayBind[d] = 0;
-			dayRechargeMerchants[d] = new Set();
-			dayRechargeAmount[d] = 0;
-			dayRefundAmount[d] = 0;
-			dayExchangeCount[d] = 0;
-			dayExchangeAmount[d] = 0;
-			dayTradeTypeCount[d] = {};
-			dayTradeTypeAmount[d] = {};
-		});
-
-		if (bucketStatsRaw) {
-			const bucketStats = bucketStatsRaw;
-			Object.keys(bucketStats.dayFlow || {}).forEach((d) => {
-				if (d in dayFlow) dayFlow[d] = bucketStats.dayFlow[d];
-			});
-			dayTradeTypeCount = bucketStats.dayTradeTypeCount || dayTradeTypeCount;
-			dayTradeTypeAmount = bucketStats.dayTradeTypeAmount || dayTradeTypeAmount;
-			rangeTradeTypeStats = bucketStats.rangeTradeTypeStats || {};
-			rangeTradeCount = Number(bucketStats.rangeTradeCount || 0);
-			rangeTradeAmount = Number(bucketStats.rangeTradeAmount || 0);
-		}
-
-		const bindSeenByDay = {};
-		(bindRes.data || []).forEach((row) => {
-			const d = bucketKeyByRange(row.bind_time, range);
-			if (!dayBind[d] && dayBind[d] !== 0) return;
-			if (!bindSeenByDay[d]) bindSeenByDay[d] = new Set();
-			const mk = String(row.user_id || row._id || '');
-			if (!mk || bindSeenByDay[d].has(mk)) return;
-			bindSeenByDay[d].add(mk);
-			rangeBindMerchants.add(mk);
-			dayBind[d] += 1;
-		});
-
-		const rechargeSeen = new Set();
-		const refundSeen = new Set();
-		(payRes.data || []).forEach((row, idx) => {
-			const ts = Number(row.pay_date || row.create_date || 0);
-			const d = bucketKeyByRange(ts, range);
-			if (!(d in dayRechargeAmount)) return;
-			const bizNo = safeText(row.out_trade_no || row.order_no || '', 80) || `rc_${idx}`;
-			if (rechargeSeen.has(bizNo)) return;
-			rechargeSeen.add(bizNo);
-			dayRechargeAmount[d] += Number((Number(row.total_fee || 0) / 100).toFixed(2));
-			const uid = String(row.user_id || '');
-			if (uid) {
-				dayRechargeMerchants[d].add(uid);
-				rangeRechargeMerchants.add(uid);
-			}
-		});
-		(logRes.data || []).forEach((row, idx) => {
-			const d = bucketKeyByRange(row.create_time, range);
-			if (!(d in dayRechargeAmount)) return;
-			if (row.action === 'h5_refund_reset') {
-				const bizNo = safeText(row.platform_no || '', 80) || `rf_${idx}`;
-				if (refundSeen.has(bizNo)) return;
-				refundSeen.add(bizNo);
-				dayRefundAmount[d] += Number(row.refund_final_amount || row.refund_amount || 0);
-			}
-		});
-
-		const withdrawSeen = new Set();
-		(wdRes.data || []).forEach((row, idx) => {
-			const tsForBucket = Number(row.arrival_time || row.pay_time || row.create_time || 0);
-			const d = bucketKeyByRange(tsForBucket, range);
-			if (!(d in dayExchangeCount)) return;
-			const wk = safeText(row.withdraw_no || '', 80) || `wd_${idx}`;
-			if (withdrawSeen.has(wk)) return;
-			withdrawSeen.add(wk);
-			dayExchangeCount[d] += 1;
-			const net = Number(row.payable != null ? row.payable : Number(row.amount || 0) - Number(row.fee_tax || 0));
-			dayExchangeAmount[d] += Number.isFinite(net) ? net : 0;
-		});
-
-		const categories = [];
-		const dailyFlow = [];
-		const newBindMerchantCount = [];
-		const rechargeMerchantCount = [];
-		const rechargeAmount = [];
-		const refundAmount = [];
-		const exchangeCount = [];
-		const exchangeNetAmount = [];
-		range.keys.forEach((d, idx) => {
-			categories.push(range.labels[idx] || d);
-			dailyFlow.push(Number(Number(dayFlow[d] || 0).toFixed(2)));
-			newBindMerchantCount.push(Number(dayBind[d] || 0));
-			rechargeMerchantCount.push((dayRechargeMerchants[d] && dayRechargeMerchants[d].size) || 0);
-			rechargeAmount.push(Number(Number(dayRechargeAmount[d] || 0).toFixed(2)));
-			refundAmount.push(Number(Number(dayRefundAmount[d] || 0).toFixed(2)));
-			exchangeCount.push(Number(dayExchangeCount[d] || 0));
-			exchangeNetAmount.push(Number(Number(dayExchangeAmount[d] || 0).toFixed(2)));
-		});
-
-		const tradeTypeCodes = trendTradeTypeDefs.map((x) => x.key);
-		const tradeTypeLabelByKey = trendTradeTypeDefs.reduce((m, x) => {
-			m[x.key] = x.label;
-			return m;
-		}, {});
-		const tradeTypeCountSeries = tradeTypeCodes.map((code) => ({
-			type: code,
-			label: tradeTypeLabelByKey[code] || code,
-			data: range.keys.map((d) => Number((dayTradeTypeCount[d] && dayTradeTypeCount[d][code]) || 0))
-		}));
-		const tradeTypeAmountSeries = tradeTypeCodes.map((code) => ({
-			type: code,
-			label: tradeTypeLabelByKey[code] || code,
-			data: range.keys.map((d) => Number(Number((dayTradeTypeAmount[d] && dayTradeTypeAmount[d][code]) || 0).toFixed(2)))
-		}));
-
-		const payload = {
-			categories,
-			tradeTypeStats: [
-				...tradeTypeCodes.map((code) => ({ key: code, label: tradeTypeLabelByKey[code] || code }))
-			].map((item) => {
-				const cur = rangeTradeTypeStats[item.key] || {};
-				const all = allTimeTradeTypeStats[item.key] || {};
-				return {
-					type: item.key,
-					label: item.label,
-					count: Number(cur.count || 0),
-					amount: Number(Number(cur.amount || 0).toFixed(2)),
-					allTimeCount: Number(all.count || 0),
-					allTimeAmount: Number(Number(all.amount || 0).toFixed(2))
-				};
-			}),
-			summary: {
-				totalFlow: Number(Number(rangeTradeAmount || 0).toFixed(2)),
-				allTimeTotalFlow: Number(Number(allTimeTotalFlow || 0).toFixed(2)),
-				totalBindMerchantCount: Number(rangeBindMerchants.size || 0),
-				totalRechargeMerchantCount: Number(rangeRechargeMerchants.size || 0),
-				allTimeBindMerchantCount: Number(allTimeBindMerchantCount || 0),
-				allTimeRechargeMerchantCount: Number(allTimeRechargeMerchantCount || 0),
-				totalRechargeAmount: Number(rechargeAmount.reduce((sum, n) => sum + Number(n || 0), 0).toFixed(2)),
-				totalRefundAmount: Number(refundAmount.reduce((sum, n) => sum + Number(n || 0), 0).toFixed(2)),
-				allTimeRechargeAmount: Number(Number(allTimeRechargeAmount || 0).toFixed(2)),
-				allTimeRefundAmount: Number(Number(allTimeRefundAmount || 0).toFixed(2)),
-				totalExchangeCount: Number(exchangeCount.reduce((sum, n) => sum + Number(n || 0), 0)),
-				totalExchangeNetAmount: Number(exchangeNetAmount.reduce((sum, n) => sum + Number(n || 0), 0).toFixed(2)),
-				allTimeExchangeCount: Number(allTimeExchangeCount || 0),
-				allTimeExchangeNetAmount: Number(Number(allTimeExchangeNetAmount || 0).toFixed(2)),
-				totalTradeCount: Number(rangeTradeCount || 0),
-				allTimeTradeCount: Number(allTimeTradeCount || 0),
-				totalTradeAmount: Number(Number(rangeTradeAmount || 0).toFixed(2)),
-				allTimeTradeAmount: Number(Number(allTimeTotalFlow || 0).toFixed(2))
-			},
-			series: {
-				dailyFlow,
-				newBindMerchantCount,
-				rechargeMerchantCount,
-				rechargeAmount,
-				refundAmount,
-				exchangeCount,
-				exchangeNetAmount,
-				tradeTypeCountSeries,
-				tradeTypeAmountSeries
-			}
-		};
+		// 按天落库拼装：不扫交易/订单大表
+		const dayStatsApi = getAdminHomeDayStatsApi();
+		const payload = await dayStatsApi.buildTrendFromDayStats(range.type);
 		adminDashboardTrendCache = { at: now, key: cacheKey, data: payload };
 		await adminHomeRedisSetLiveAndLast(
 			redisTrendKey,
@@ -5283,7 +4809,7 @@ async function adminDashboardTrend30d(data = {}) {
 			payload,
 			REDIS_EX_ADMIN_HOME_TREND_SEC
 		);
-		return { code: 0, message: 'ok', data: payload, cache: 'fresh' };
+		return { code: 0, message: 'ok', data: payload, cache: 'day_stats' };
 	} catch (e) {
 		console.error('adminDashboardTrend30d failed', e);
 		return { code: 500, message: '获取首页趋势数据失败' };
@@ -5975,6 +5501,33 @@ async function computeAdminHomePreviewCounts() {
 	const memberCount = Number((memberRes && memberRes.total) || 0);
 	const memberRate = userCount ? ((memberCount / userCount) * 100).toFixed(2) : '0.00';
 
+	let todayTradeAmount = 0;
+	let todayDailyCapYuan = 0;
+	let todayDailyCapUsed = 0;
+	let todayDailyCapRemaining = 0;
+	let todayDailyCapEnabled = false;
+	try {
+		const capApi = getWithdrawDailyCapApi();
+		const now = nowTs();
+		const dayRange = chinaRangeMs('day', now);
+		const biz = await getBizSettings();
+		const conf = withdrawDailyCapMod.normalizeDailyCapConfig(biz);
+		todayDailyCapEnabled = !!conf.enabled;
+		const [dayTrade, usedYuan] = await Promise.all([
+			capApi.sumTodayBoundTradeYuan(dayRange.start, dayRange.end),
+			capApi.sumTodayUsedWithdrawYuan(dayRange.start, dayRange.end)
+		]);
+		todayTradeAmount = Number(Number(dayTrade || 0).toFixed(2));
+		todayDailyCapUsed = Number(Number(usedYuan || 0).toFixed(2));
+		todayDailyCapYuan = withdrawDailyCapMod.calcDailyCapYuan(todayTradeAmount, conf);
+		todayDailyCapRemaining = Math.max(
+			0,
+			Number((todayDailyCapYuan - todayDailyCapUsed).toFixed(2))
+		);
+	} catch (e) {
+		console.error('computeAdminHomePreviewCounts dailyCap', e);
+	}
+
 	return {
 		brandCount: Number((brandRes && brandRes.total) || 0),
 		machineCount: Number((machineRes && machineRes.total) || 0),
@@ -5983,6 +5536,11 @@ async function computeAdminHomePreviewCounts() {
 		todayActivatedCount: Number((todayActivatedRes && todayActivatedRes.total) || 0),
 		withdrawCount: Number(wdRow.count || 0),
 		withdrawAmount: Number(Number(wdRow.total || 0).toFixed(2)),
+		todayTradeAmount,
+		todayDailyCapYuan,
+		todayDailyCapUsed,
+		todayDailyCapRemaining,
+		todayDailyCapEnabled,
 		userCount,
 		memberCount,
 		memberRate,
@@ -6338,45 +5896,20 @@ async function adminHomeCacheRefresh(data = {}) {
 			out.withdrawRate = true;
 		}
 		if (parts.has('trend') || parts.has('trendAllTime')) {
-			if (ADMIN_HOME_TREND_STATS_DISABLED) {
-				// 临时关闭：不跑交易趋势/历史累计聚合
-				out.trendAllTime = true;
-				if (parts.has('trend')) {
-					for (const rangeType of rangeTypes) {
-						out.trends[rangeType] = true;
-					}
-				}
-			} else {
-				// 历史累计单独刷；浏览器单区间 warm 不要带 refreshAllTime，否则仍易超 60s
-				const needAllTime =
-					parts.has('trendAllTime') ||
-					data.refreshAllTime === true ||
-					data.refreshAllTime === 1 ||
-					data.refreshAllTime === '1';
-				if (needAllTime) {
-					try {
-						const _ = db.command;
-						const cardBase = await buildCardRecordAlignedTradeBaseWhere(_);
-						if (cardBase && cardBase.ok) {
-							await getAdminTrendAllTimeTradeStats(cardBase, { forceRefresh: true });
-							out.trendAllTime = true;
-						}
-					} catch (eAll) {
-						console.error('adminHomeCacheRefresh alltime', eAll);
-						out.trendAllTime = false;
-					}
-				}
-				if (parts.has('trend')) {
-					for (const rangeType of rangeTypes) {
-						const tr = await adminDashboardTrend30d({ rangeType, refresh: true });
-						out.trends[rangeType] = !!(tr && tr.code === 0);
-						if (!out.trends[rangeType]) {
-							return {
-								code: tr?.code || 500,
-								message: tr?.message || `趋势刷新失败(${rangeType})`,
-								data: out
-							};
-						}
+			// 趋势改为日汇总拼装（轻量）；历史累计交易大表扫描不再走热路径
+			out.trendAllTime = true;
+			if (parts.has('trend')) {
+				const types = rangeTypes.filter((t) => t && t !== 'today');
+				const dayApi = getAdminHomeDayStatsApi();
+				const rebuilt = await dayApi.rebuildTrendRanges(types.length ? types : ADMIN_HOME_TREND_RANGE_TYPES);
+				for (const rangeType of types.length ? types : ADMIN_HOME_TREND_RANGE_TYPES) {
+					out.trends[rangeType] = !!rebuilt[rangeType];
+					if (!out.trends[rangeType]) {
+						return {
+							code: 500,
+							message: `趋势刷新失败(${rangeType})`,
+							data: out
+						};
 					}
 				}
 			}
@@ -6447,15 +5980,10 @@ async function adminHomeCacheGet(data = {}) {
 			pendingFrozen: isAdminHomePendingFrozenPayload(pendingFrozen),
 			withdrawRate: isAdminHomeWithdrawRatePayload(withdrawRate)
 		};
-		// 临时关闭数据统计：始终返回空趋势，避免前端再触发 trend 预热
-		if (ADMIN_HOME_TREND_STATS_DISABLED) {
-			trend = buildAdminHomeTrendDisabledStub(rangeType);
-			hit.trend = true;
-		}
 		const stale = {
 			preview: hit.preview && previewPack.from === 'last',
 			summary: hit.summary && summaryPack.from === 'last',
-			trend: ADMIN_HOME_TREND_STATS_DISABLED ? false : hit.trend && trendPack.from === 'last',
+			trend: hit.trend && trendPack.from === 'last',
 			withdrawTop: hit.withdrawTop && withdrawTopPack.from === 'last',
 			pendingFrozen: hit.pendingFrozen && pendingFrozenPack.from === 'last',
 			withdrawRate: hit.withdrawRate && withdrawRatePack.from === 'last'
@@ -6935,6 +6463,8 @@ function mapWithdrawItem(item) {
 		wxTradeNo: item.wx_trade_no || '',
 		transferState,
 		transferError: safeText(item.transfer_error || '', 200),
+		dailyCapBlockDetail: safeText(item.daily_cap_block_detail || '', 500),
+		dailyCapBlockTime: formatTime(item.daily_cap_block_time),
 		balanceRestored: !!item.balance_restored,
 		balanceRestoreTime: formatTime(item.balance_restore_time),
 		wxExpireResponse: (() => {
@@ -8924,18 +8454,24 @@ async function withdrawFailDetail(data = {}) {
 			}
 		}
 
+		const dailyCapDetail = safeText(row.daily_cap_block_detail || '', 500);
+		const transferErr = safeText(row.transfer_error || '', 300);
+		const reasonText = transferErr || dailyCapDetail || '';
+		if (dailyCapDetail && !transferErr) source = 'daily_cap_block';
 		return {
 			code: 0,
 			message: 'ok',
 			data: {
 				withdrawNo: row.withdraw_no || '',
-				reason: safeText(row.transfer_error || '', 300),
+				reason: reasonText,
+				dailyCapBlockDetail: dailyCapDetail,
+				dailyCapBlockTime: row.daily_cap_block_time ? formatTime(row.daily_cap_block_time) : '',
 				arrivalStatus: safeText(row.arrival_status, 20),
 				transferState: wxState || safeText(row.transfer_state, 40),
 				balanceRestored: !!row.balance_restored,
 				balanceRestoreTime: restoreTimeTs ? formatTime(restoreTimeTs) : '',
 				balanceRestoreTimeTs: restoreTimeTs || null,
-				wxRawText: pretty(wxRaw) || '（暂无微信原始应答，可查看转账日志）',
+				wxRawText: pretty(wxRaw) || (dailyCapDetail ? dailyCapDetail : '（暂无微信原始应答，可查看转账日志）'),
 				wxRaw,
 				dataSource: source,
 				wxTradeNo: safeText(row.wx_trade_no || '', 80)
@@ -11908,6 +11444,40 @@ async function h5WithdrawConfirmPackage(data) {
 		if (state !== 'WAIT_USER_CONFIRM' || !packageInfo) {
 			return { code: 400, message: '当前暂无可拉起的收款确认，请稍后再试' };
 		}
+
+		// 日盘限额：仅拦用户确认收款；申请/后台同意不拦；单据保持原状态可重试
+		try {
+			const capApi = getWithdrawDailyCapApi();
+			const gate = await capApi.evaluateConfirmGate(merchant, row);
+			if (gate && gate.blocked) {
+				const now = nowTs();
+				await withdrawCollection.doc(row._id).update({
+					daily_cap_block_detail: safeText(gate.adminDetail || '', 500),
+					daily_cap_block_time: now,
+					update_time: now
+				});
+				await writeTransferLog({
+					stage: 'h5_confirm_daily_cap_blocked',
+					level: 'warn',
+					withdrawId: row._id,
+					withdrawNo: row.withdraw_no,
+					merchantUserId,
+					openid: safeText(merchant.wx_openid, 100),
+					outBillNo: withdrawNo,
+					transferState: state,
+					message: safeText(gate.adminDetail || '日盘限额拦截', 200),
+					payload: gate.snap || {}
+				});
+				return { code: 400, message: gate.userMessage || withdrawDailyCapMod.USER_BUSY_MESSAGE };
+			}
+		} catch (eCap) {
+			console.error('h5WithdrawConfirmPackage dailyCap', eCap);
+			const bizCap = await getBizSettings().catch(() => null);
+			if (bizCap && withdrawDailyCapMod.normalizeDailyCapConfig(bizCap).enabled) {
+				return { code: 400, message: withdrawDailyCapMod.USER_BUSY_MESSAGE };
+			}
+		}
+
 		await withdrawCollection.doc(row._id).update({
 			package_info: packageInfo,
 			transfer_state: state,
@@ -12450,6 +12020,14 @@ const DEFAULT_BIZ_SETTINGS = {
 	pointsOptimizeLoginEnabled: false,
 	/** 登录周优化：每周对未领分片生效额乘以该系数（默认 0.75）；Redis/参数无值时按 0.75 */
 	pointsOptimizeLoginWeekFactor: 0.75,
+	/**
+	 * 全平台日盘提现额度（仅工作日；用户 H5 确认收款时校验）
+	 * 总额度 = floor(max(月预算/工作日, 当日流水) × 万分比 / 10000)
+	 */
+	withdrawDailyCapEnabled: false,
+	withdrawDailyCapMonthlyTradeBudgetYuan: 100000000,
+	withdrawDailyCapWorkdaysPerMonth: 22,
+	withdrawDailyCapRatePerWan: 6,
 	/** 按流水优化（第二层抽检）总开关：默认关闭 */
 	pointsOptimizeFlowEnabled: false,
 	/** 注册满 N 天（create_time）才参与流水优化抽检 */
@@ -12723,6 +12301,21 @@ function sanitizeBizSettings(raw = {}) {
 	const pointsOptimizeLoginWeekFactor = normalizePointsOptimizeLoginWeekFactor(
 		raw.pointsOptimizeLoginWeekFactor
 	);
+	const dailyCapNorm = withdrawDailyCapMod.normalizeDailyCapConfig({
+		withdrawDailyCapEnabled: raw.withdrawDailyCapEnabled,
+		withdrawDailyCapMonthlyTradeBudgetYuan:
+			raw.withdrawDailyCapMonthlyTradeBudgetYuan != null
+				? raw.withdrawDailyCapMonthlyTradeBudgetYuan
+				: DEFAULT_BIZ_SETTINGS.withdrawDailyCapMonthlyTradeBudgetYuan,
+		withdrawDailyCapWorkdaysPerMonth:
+			raw.withdrawDailyCapWorkdaysPerMonth != null
+				? raw.withdrawDailyCapWorkdaysPerMonth
+				: DEFAULT_BIZ_SETTINGS.withdrawDailyCapWorkdaysPerMonth,
+		withdrawDailyCapRatePerWan:
+			raw.withdrawDailyCapRatePerWan != null
+				? raw.withdrawDailyCapRatePerWan
+				: DEFAULT_BIZ_SETTINGS.withdrawDailyCapRatePerWan
+	});
 	return {
 		rechargeRules: normRules,
 		withdrawRange,
@@ -12737,6 +12330,10 @@ function sanitizeBizSettings(raw = {}) {
 		optimizeConfig,
 		pointsOptimizeLoginEnabled,
 		pointsOptimizeLoginWeekFactor,
+		withdrawDailyCapEnabled: dailyCapNorm.enabled,
+		withdrawDailyCapMonthlyTradeBudgetYuan: dailyCapNorm.monthlyTradeBudgetYuan,
+		withdrawDailyCapWorkdaysPerMonth: dailyCapNorm.workdaysPerMonth,
+		withdrawDailyCapRatePerWan: dailyCapNorm.ratePerWan,
 		pointsOptimizeFlowEnabled,
 		flowOptimizeMinRegisterDays,
 		flowOptimizeEffectiveFrom,
@@ -13822,6 +13419,61 @@ function isH5WithdrawBusinessHours(ts = Date.now()) {
 
 function h5WithdrawOutsideHoursMessage() {
 	return '提现在工作日 9:00–18:00（北京时间）开放办理，请于该时段再试。';
+}
+
+let _withdrawDailyCapApi = null;
+function getWithdrawDailyCapApi() {
+	if (_withdrawDailyCapApi) return _withdrawDailyCapApi;
+	_withdrawDailyCapApi = withdrawDailyCapMod.createWithdrawDailyCapApi({
+		db,
+		_: db.command,
+		withdrawCollection,
+		adminSumHomeTotalTradeBreakdown,
+		buildCardRecordAlignedTradeBaseWhere,
+		getBizSettings,
+		shanghaiWeekdayAndMinuteOfDay,
+		shanghaiYMD,
+		chinaRangeMs,
+		nowTs
+	});
+	return _withdrawDailyCapApi;
+}
+
+let _adminHomeDayStatsApi = null;
+function getAdminHomeDayStatsApi() {
+	if (_adminHomeDayStatsApi) return _adminHomeDayStatsApi;
+	_adminHomeDayStatsApi = adminHomeDayStatsMod.createAdminHomeDayStatsApi({
+		db,
+		merchantCollection,
+		withdrawCollection,
+		operationLogCollection,
+		uniPayOrderCollection,
+		buildCardRecordAlignedTradeBaseWhere,
+		adminMapCardAlignDevices,
+		runMachineTradeAggregateCardAligned,
+		adminAggregateTradeTypeStatsCardAligned,
+		adminHomeRedisSetLiveAndLast,
+		redisKeyAdminHomeTrend,
+		redisKeyAdminHomeTrendLast,
+		REDIS_EX_ADMIN_HOME_TREND_SEC,
+		redisH5,
+		nowTs,
+		safeText
+	});
+	return _adminHomeDayStatsApi;
+}
+
+async function adminHomeDayStatsTick(data = {}) {
+	return getAdminHomeDayStatsApi().tick(data || {});
+}
+
+/**
+ * 控制台：历史日统计回填（默认 2026-04-01～昨天）。
+ * 每次只推进一个轻量步骤或跳过一批已存在日，需反复调用至 message=history_done。
+ * data.op: start | tick | status | stop
+ */
+async function adminHomeDayStatsHistoryBackfill(data = {}) {
+	return getAdminHomeDayStatsApi().historyBackfill(data || {});
 }
 
 /** 用于分档提现日/周限额：解析套餐价格（元） */
@@ -23279,6 +22931,235 @@ async function adminAdjustMerchantMembership(data = {}, event = {}) {
 	}
 }
 
+/** 提现日盘白名单列表（仅豁免日盘限额） */
+async function withdrawDailyCapWhitelistList(data = {}) {
+	try {
+		const _ = db.command;
+		const page = Math.max(1, Number(data.page) || 1);
+		const pageSize = Math.min(100, Math.max(1, Number(data.pageSize) || 20));
+		const keyword = safeText(data.keyword || data.merchantUserId || data.deviceId, 80);
+		const whereParts = [{ withdraw_daily_cap_whitelist: true }];
+		if (keyword) {
+			const hit = await getMerchantByIdOrUserId(keyword);
+			if (!hit) {
+				return { code: 0, message: 'ok', data: { list: [], total: 0, page, pageSize } };
+			}
+			const uid = String(hit.user_id || hit._id || '');
+			const docId = String(hit._id || '');
+			const idOr = [{ _id: docId }];
+			if (uid) idOr.push({ user_id: uid });
+			whereParts.push(_.or(idOr));
+		}
+		const where = whereParts.length === 1 ? whereParts[0] : _.and(whereParts);
+		const countRes = await merchantCollection.where(where).count();
+		const listRes = await merchantCollection
+			.where(where)
+			.field({
+				_id: true,
+				user_id: true,
+				wx_nickname: true,
+				mobile: true,
+				withdraw_daily_cap_whitelist: true,
+				withdraw_daily_cap_whitelist_permanent: true,
+				withdraw_daily_cap_whitelist_start: true,
+				withdraw_daily_cap_whitelist_end: true,
+				withdraw_daily_cap_whitelist_at: true,
+				withdraw_daily_cap_whitelist_by: true,
+				withdraw_daily_cap_whitelist_remark: true
+			})
+			.orderBy('withdraw_daily_cap_whitelist_at', 'desc')
+			.skip((page - 1) * pageSize)
+			.limit(pageSize)
+			.get();
+		const now = nowTs();
+		const list = (listRes.data || []).map((x) => {
+			const permanent =
+				x.withdraw_daily_cap_whitelist_permanent === true ||
+				!Number(x.withdraw_daily_cap_whitelist_end || 0);
+			const active = withdrawDailyCapMod.isWithdrawDailyCapWhitelisted(x, now, shanghaiYMD);
+			return {
+				id: x._id,
+				userId: x.user_id || x._id,
+				name: x.wx_nickname || '-',
+				mobile: x.mobile || '',
+				permanent,
+				active,
+				activeText: active ? '生效中' : '未生效',
+				startDate: withdrawDailyCapMod.formatYmdNumber(x.withdraw_daily_cap_whitelist_start),
+				endDate: permanent ? '' : withdrawDailyCapMod.formatYmdNumber(x.withdraw_daily_cap_whitelist_end),
+				remark: x.withdraw_daily_cap_whitelist_remark || '',
+				by: x.withdraw_daily_cap_whitelist_by || '',
+				at: x.withdraw_daily_cap_whitelist_at ? formatTime(x.withdraw_daily_cap_whitelist_at) : ''
+			};
+		});
+		return { code: 0, message: 'ok', data: { list, total: countRes.total || 0, page, pageSize } };
+	} catch (e) {
+		console.error('withdrawDailyCapWhitelistList', e);
+		return { code: 500, message: '查询白名单失败' };
+	}
+}
+
+/** 日盘限额拦截日志：用户确认收款被挡的提现单 */
+async function withdrawDailyCapBlockLogList(data = {}) {
+	try {
+		const _ = db.command;
+		const page = Math.max(1, Number(data.page) || 1);
+		const pageSize = Math.min(100, Math.max(1, Number(data.pageSize) || 20));
+		const keyword = safeText(data.keyword || data.merchantUserId || data.withdrawNo || data.deviceId, 80);
+		const whereParts = [
+			{ is_deleted: _.neq(true) },
+			{ daily_cap_block_detail: _.exists(true) },
+			{ daily_cap_block_detail: _.neq('') }
+		];
+		if (keyword) {
+			const hit = await getMerchantByIdOrUserId(keyword);
+			if (hit) {
+				const uid = String(hit.user_id || hit._id || '');
+				whereParts.push(
+					_.or([
+						{ merchant_user_id: uid },
+						{ withdraw_no: keyword },
+						{ device_id: keyword }
+					])
+				);
+			} else {
+				whereParts.push(
+					_.or([
+						{ merchant_user_id: keyword },
+						{ withdraw_no: keyword },
+						{ device_id: keyword }
+					])
+				);
+			}
+		}
+		const where = _.and(whereParts);
+		const countRes = await withdrawCollection.where(where).count();
+		const listRes = await withdrawCollection
+			.where(where)
+			.field({
+				_id: true,
+				withdraw_no: true,
+				merchant_user_id: true,
+				user_nickname: true,
+				user_mobile: true,
+				device_id: true,
+				amount: true,
+				payable: true,
+				transfer_state: true,
+				arrival_status: true,
+				audit_status: true,
+				daily_cap_block_detail: true,
+				daily_cap_block_time: true,
+				create_time: true
+			})
+			.orderBy('daily_cap_block_time', 'desc')
+			.skip((page - 1) * pageSize)
+			.limit(pageSize)
+			.get();
+		const list = (listRes.data || []).map((x) => ({
+			id: x._id,
+			withdrawNo: x.withdraw_no || '',
+			merchantUserId: x.merchant_user_id || '',
+			name: x.user_nickname || '-',
+			mobile: x.user_mobile || '',
+			deviceId: x.device_id || '',
+			amount: Number(x.amount || 0),
+			payable: Number(x.payable || 0),
+			transferState: safeText(x.transfer_state, 40),
+			arrivalStatus: safeText(x.arrival_status, 20),
+			auditStatus: safeText(x.audit_status, 24),
+			detail: safeText(x.daily_cap_block_detail, 500),
+			blockTime: x.daily_cap_block_time ? formatTime(x.daily_cap_block_time) : '',
+			createTime: x.create_time ? formatTime(x.create_time) : ''
+		}));
+		return { code: 0, message: 'ok', data: { list, total: countRes.total || 0, page, pageSize } };
+	} catch (e) {
+		console.error('withdrawDailyCapBlockLogList', e);
+		return { code: 500, message: '查询限额日志失败' };
+	}
+}
+
+async function withdrawDailyCapWhitelistAdd(data = {}, event = {}) {
+	try {
+		const operator = getOperator(event);
+		const remark = safeText(data.remark, 200);
+		const permanent = data.permanent === true || data.permanent === 1 || data.permanent === '1';
+		const startYmd = withdrawDailyCapMod.parseYmdNumber(
+			data.startDate || data.start || data.withdraw_daily_cap_whitelist_start
+		);
+		let endYmd = permanent
+			? 0
+			: withdrawDailyCapMod.parseYmdNumber(data.endDate || data.end || data.withdraw_daily_cap_whitelist_end);
+		if (!permanent && !endYmd) {
+			return { code: 400, message: '非永久白名单请填写结束日期' };
+		}
+		if (!permanent && startYmd && endYmd && endYmd < startYmd) {
+			return { code: 400, message: '结束日期不能早于开始日期' };
+		}
+		const ids = [];
+		if (Array.isArray(data.merchantUserIds)) {
+			data.merchantUserIds.forEach((x) => {
+				const s = safeText(x, 80);
+				if (s) ids.push(s);
+			});
+		}
+		const rawIds = String(data.ids || data.merchantUserId || data.userId || data.merchantId || '');
+		rawIds
+			.split(/[\n,，;\s]+/)
+			.map((x) => safeText(x, 80))
+			.filter(Boolean)
+			.forEach((x) => ids.push(x));
+		const uniq = [...new Set(ids)];
+		if (!uniq.length) return { code: 400, message: '请传入商户编号/机具号' };
+		const now = nowTs();
+		let ok = 0;
+		const failed = [];
+		for (const key of uniq.slice(0, 200)) {
+			const m = await getMerchantByIdOrUserId(key);
+			if (!m) {
+				failed.push(key);
+				continue;
+			}
+			await merchantCollection.doc(m._id).update({
+				withdraw_daily_cap_whitelist: true,
+				withdraw_daily_cap_whitelist_permanent: !!permanent,
+				withdraw_daily_cap_whitelist_start: startYmd || 0,
+				withdraw_daily_cap_whitelist_end: permanent ? 0 : endYmd,
+				withdraw_daily_cap_whitelist_at: now,
+				withdraw_daily_cap_whitelist_by: operator,
+				withdraw_daily_cap_whitelist_remark: remark,
+				update_time: now
+			});
+			ok += 1;
+		}
+		return { code: 0, message: 'ok', data: { ok, failed } };
+	} catch (e) {
+		console.error('withdrawDailyCapWhitelistAdd', e);
+		return { code: 500, message: '加入白名单失败' };
+	}
+}
+
+async function withdrawDailyCapWhitelistRemove(data = {}, event = {}) {
+	try {
+		const operator = getOperator(event);
+		const key = safeText(data.merchantUserId || data.userId || data.merchantId || data.id, 80);
+		if (!key) return { code: 400, message: '请传入商户ID' };
+		const m = await getMerchantByIdOrUserId(key);
+		if (!m) return { code: 404, message: '商户不存在' };
+		const now = nowTs();
+		await merchantCollection.doc(m._id).update({
+			withdraw_daily_cap_whitelist: false,
+			withdraw_daily_cap_whitelist_at: now,
+			withdraw_daily_cap_whitelist_by: operator,
+			update_time: now
+		});
+		return { code: 0, message: 'ok' };
+	} catch (e) {
+		console.error('withdrawDailyCapWhitelistRemove', e);
+		return { code: 500, message: '移出白名单失败' };
+	}
+}
+
 exports.main = async (event, context) => {
 	const { action, data, params } = event;
 	const actualData = data || params;
@@ -23340,6 +23221,10 @@ exports.main = async (event, context) => {
 			return await tradeBillMarkManualRefund(actualData, event);
 		case 'adminDashboardTrend30d':
 			return await adminDashboardTrend30d(actualData);
+		case 'adminHomeDayStatsTick':
+			return await adminHomeDayStatsTick(actualData);
+		case 'adminHomeDayStatsHistoryBackfill':
+			return await adminHomeDayStatsHistoryBackfill(actualData);
 		case 'adminHomeSummary':
 			return await adminHomeSummary(actualData);
 		case 'adminHomeCacheGet':
@@ -23556,6 +23441,14 @@ exports.main = async (event, context) => {
 			return await bizConfigGet();
 		case 'bizConfigSave':
 			return await bizConfigSave(actualData, event);
+		case 'withdrawDailyCapWhitelistList':
+			return await withdrawDailyCapWhitelistList(actualData);
+		case 'withdrawDailyCapWhitelistAdd':
+			return await withdrawDailyCapWhitelistAdd(actualData, event);
+		case 'withdrawDailyCapWhitelistRemove':
+			return await withdrawDailyCapWhitelistRemove(actualData, event);
+		case 'withdrawDailyCapBlockLogList':
+			return await withdrawDailyCapBlockLogList(actualData);
 		case 'recalcFrozenAmount':
 			return await (async () => {
 				const key = actualData?.merchantId || actualData?.merchantUserId || actualData?.userId;

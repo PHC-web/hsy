@@ -59,6 +59,27 @@
 		"points_flow_opt_whitelist_at": { "bsonType": "timestamp", "description": "加入流水优化白名单时间" },
 		"points_flow_opt_whitelist_by": { "bsonType": "string", "description": "流水优化白名单操作人" },
 		"points_flow_opt_whitelist_remark": { "bsonType": "string", "description": "流水优化白名单备注" },
+		"withdraw_daily_cap_whitelist": {
+			"bsonType": "bool",
+			"description": "提现日盘限额白名单：true 不受全平台日盘提现额度限制",
+			"default": false
+		},
+		"withdraw_daily_cap_whitelist_permanent": {
+			"bsonType": "bool",
+			"description": "日盘白名单是否永久有效",
+			"default": false
+		},
+		"withdraw_daily_cap_whitelist_start": {
+			"bsonType": "int",
+			"description": "日盘白名单开始日 YYYYMMDD（北京时间），0 表示不限开始"
+		},
+		"withdraw_daily_cap_whitelist_end": {
+			"bsonType": "int",
+			"description": "日盘白名单结束日 YYYYMMDD（北京时间），0 表示永久/不限结束"
+		},
+		"withdraw_daily_cap_whitelist_at": { "bsonType": "timestamp", "description": "加入日盘白名单时间" },
+		"withdraw_daily_cap_whitelist_by": { "bsonType": "string", "description": "日盘白名单操作人" },
+		"withdraw_daily_cap_whitelist_remark": { "bsonType": "string", "description": "日盘白名单备注" },
 		"recharge_total_yuan": {
 			"bsonType": "number",
 			"description": "当前充值周期内用户已成功支付的累计金额（元），退款成功后清零",

@@ -391,6 +391,62 @@
 			</view>
 
 			<view class="card">
+				<view class="card-title">5.2）全平台日盘提现额度</view>
+				<text class="card-tip">
+					仅工作日生效。用户在 H5「财务管理」确认收款时校验；申请与后台「同意提现」不拦。
+					总额度 = floor(max(月预算÷工作日, 当日绑定机具总刷卡) × 万分比 ÷ 10000)（向下取整到元）。
+					保存后写入 Redis。日盘白名单请到「优化管理 → 日盘限额优化」或商户列表「白名单」管理。
+				</text>
+				<view class="ui-style-opts">
+					<button
+						size="mini"
+						:type="form.withdrawDailyCapEnabled ? 'warn' : 'default'"
+						@click="form.withdrawDailyCapEnabled = false"
+					>
+						关闭
+					</button>
+					<button
+						size="mini"
+						:type="form.withdrawDailyCapEnabled ? 'primary' : 'default'"
+						@click="form.withdrawDailyCapEnabled = true"
+					>
+						开启
+					</button>
+				</view>
+				<text class="ui-style-current">
+					当前：{{ form.withdrawDailyCapEnabled ? '已开启' : '已关闭' }}
+					· 预估日初额度 {{ withdrawDailyCapPreviewText }} 元
+				</text>
+				<view class="form-grid" style="margin-top: 12px">
+					<view class="field">
+						<text class="label">月总流水预算(元)</text>
+						<uni-easyinput
+							v-model="form.withdrawDailyCapMonthlyTradeBudgetYuan"
+							type="number"
+							placeholder="默认 100000000"
+						/>
+					</view>
+					<view class="field">
+						<text class="label">月工作日(天)</text>
+						<uni-easyinput
+							v-model="form.withdrawDailyCapWorkdaysPerMonth"
+							type="number"
+							placeholder="默认 22"
+						/>
+					</view>
+					<view class="field">
+						<text class="label">提现比例(万分之)</text>
+						<uni-easyinput
+							v-model="form.withdrawDailyCapRatePerWan"
+							type="digit"
+							placeholder="默认 6"
+						/>
+						<text class="field-hint">例：6 表示万分之 6</text>
+					</view>
+				</view>
+			</view>
+
+			<view class="card">
 				<view class="card-title">5）测试商户白名单（无门槛积分兑换）</view>
 				<text class="card-tip">命中商户可不受最低兑换金额、提现办理时间限制，且白银会员不受「当月流水≥5万才可提现」限制。支持输入商户 user_id 或商户记录 _id，多个ID可用逗号或换行分隔。</text>
 				<uni-easyinput
@@ -461,6 +517,10 @@ const defaultForm = () => ({
 	optimizeConfig: { thresholdYuan: 300, aboveInstallments: 5, belowInstallments: 5 },
 	pointsOptimizeLoginEnabled: false,
 	pointsOptimizeLoginWeekFactor: 0.75,
+	withdrawDailyCapEnabled: false,
+	withdrawDailyCapMonthlyTradeBudgetYuan: 100000000,
+	withdrawDailyCapWorkdaysPerMonth: 22,
+	withdrawDailyCapRatePerWan: 6,
 	pointsOptimizeFlowEnabled: false,
 	flowOptimizeMinRegisterDays: 30,
 	flowOptimizeEffectiveFromDate: '',
@@ -525,6 +585,13 @@ export default {
 		},
 		optimizeMinTradeBelowText() {
 			return this.calcMinSubsidyTradeYuan(this.optimizeBelowInstallments);
+		},
+		withdrawDailyCapPreviewText() {
+			const budget = Number(this.form?.withdrawDailyCapMonthlyTradeBudgetYuan);
+			const days = Math.floor(Number(this.form?.withdrawDailyCapWorkdaysPerMonth));
+			const rate = Number(this.form?.withdrawDailyCapRatePerWan);
+			if (!(budget > 0) || !(days >= 1) || !(rate >= 0)) return '-';
+			return String(Math.floor((budget / days) * rate / 10000));
 		},
 		wxPayMchRows() {
 			return [
@@ -757,6 +824,16 @@ export default {
 					merged.pointsOptimizeLoginWeekFactor =
 						Number.isFinite(f) && f >= 0 && f <= 1 ? Number(f.toFixed(4)) : 0.75;
 				}
+				merged.withdrawDailyCapEnabled = !!merged.withdrawDailyCapEnabled;
+				merged.withdrawDailyCapMonthlyTradeBudgetYuan = this.numOr(
+					merged.withdrawDailyCapMonthlyTradeBudgetYuan,
+					100000000
+				);
+				merged.withdrawDailyCapWorkdaysPerMonth = Math.max(
+					1,
+					Math.min(31, Math.floor(this.numOr(merged.withdrawDailyCapWorkdaysPerMonth, 22)))
+				);
+				merged.withdrawDailyCapRatePerWan = this.numOr(merged.withdrawDailyCapRatePerWan, 6);
 				merged.pointsOptimizeFlowEnabled = !!merged.pointsOptimizeFlowEnabled;
 				merged.flowOptimizeMinRegisterDays = Math.max(
 					0,

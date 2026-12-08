@@ -50,7 +50,7 @@
 				<text class="sum-item sum-reject">审核不通过：¥ {{ summaryText.auditRejectedTotal }}</text>
 				<text class="sum-item sum-expired">已失效：¥ {{ summaryText.expiredTotal }}</text>
 			<!-- 	<text class="sum-hint"
-					>总提现/手续费/付款=已打款且已到账；审核中·不通过·已失效=金额+手续费税费。与首页「提现成功」同口径看总付款。</text
+					>总提现/手续费/付款=已打款且已到账；审核中·不通过·已失效=金额+手续费税费。与首页「提现」成功金额同口径看总付款。</text
 				> -->
 			</view>
 
@@ -101,8 +101,8 @@
 							</uni-td>
 							<uni-td align="center">{{ item.auditStatusText || '-' }}</uni-td>
 							<uni-td align="center" class="cell-fail-reason">
-								<view v-if="item.transferError" class="fail-reason-wrap">
-									<text class="fail-reason-text">{{ item.transferError }}</text>
+								<view v-if="item.transferError || item.dailyCapBlockDetail" class="fail-reason-wrap">
+									<text class="fail-reason-text">{{ item.transferError || item.dailyCapBlockDetail }}</text>
 									<button size="mini" class="btn-reason" @click="showFailReason(item)">详情</button>
 								</view>
 								<text v-else class="fail-empty">-</text>
@@ -766,17 +766,17 @@ export default {
 			}
 		},
 		async showFailReason(item) {
-			const reason = String(item?.transferError || '').trim();
+			const reason = String(item?.transferError || item?.dailyCapBlockDetail || '').trim();
 			if (!reason && !item?.id && !item?.withdrawNo) return;
 			this.failDetailVisible = true;
 			this.failDetailLoading = true;
 			this.failDetail = {
 				withdrawNo: item.withdrawNo || '',
-				reason: reason || item.transferError || '-',
+				reason: reason || '-',
 				balanceRestoreTime: item.balanceRestoreTime || '',
 				transferState: item.transferState || '',
-				dataSource: '',
-				wxRawText: item.wxExpireResponse || ''
+				dataSource: item.dailyCapBlockDetail ? '日盘限额拦截' : '',
+				wxRawText: item.wxExpireResponse || (item.dailyCapBlockDetail || '')
 			};
 			try {
 				const res = await this.$request(

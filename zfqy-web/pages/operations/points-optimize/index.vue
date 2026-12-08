@@ -7,7 +7,7 @@
 			</view>
 		</view>
 		<view class="uni-container page-wrap">
-			<!-- 一级：两大优化能力 -->
+			<!-- 一级：三大优化能力 -->
 			<view class="tab-bar mode-bar">
 				<text
 					:class="['tab-item', mode === 'login' ? 'tab-active' : '']"
@@ -17,6 +17,10 @@
 					:class="['tab-item', mode === 'flow' ? 'tab-active' : '']"
 					@click="switchMode('flow')"
 				>按流水优化</text>
+				<text
+					:class="['tab-item', mode === 'dailyCap' ? 'tab-active' : '']"
+					@click="switchMode('dailyCap')"
+				>日盘限额优化</text>
 			</view>
 
 			<!-- 按登录时间优化：总开关 + 执行 / 白名单 / 任务日志 -->
@@ -227,7 +231,7 @@
 			</template>
 
 			<!-- 按流水优化：总开关 + 白名单 / 任务日志（无手动执行） -->
-			<template v-else>
+			<template v-else-if="mode === 'flow'">
 				<view class="switch-bar">
 					<text>流水优化总开关：</text>
 					<text :class="flowEnabled ? 'on' : 'off'">{{ flowEnabled ? '已开启' : '已关闭' }}</text>
@@ -329,6 +333,150 @@
 					</view>
 				</view>
 			</template>
+
+			<!-- 日盘限额优化：白名单名单 / 限额日志 -->
+			<template v-else-if="mode === 'dailyCap'">
+				<view class="switch-bar">
+					<text>日盘限额总开关：</text>
+					<text :class="dailyCapEnabled ? 'on' : 'off'">{{ dailyCapEnabled ? '已开启' : '已关闭' }}</text>
+					<button size="mini" type="primary" plain @click="goBizConfig">去参数配置</button>
+				</view>
+				<view class="hint" style="margin-bottom: 12px">
+					用户在 H5「财务管理」确认收款时校验全平台日盘额度；申请与后台同意不拦。白名单仅豁免日盘限额。
+				</view>
+
+				<view class="tab-bar sub-bar">
+					<text
+						:class="['tab-item', dailyCapTab === 'whitelist' ? 'tab-active' : '']"
+						@click="switchDailyCapTab('whitelist')"
+					>白名单名单</text>
+					<text
+						:class="['tab-item', dailyCapTab === 'logs' ? 'tab-active' : '']"
+						@click="switchDailyCapTab('logs')"
+					>限额日志</text>
+				</view>
+
+				<view v-if="dailyCapTab === 'whitelist'" class="card">
+					<view class="hint">根据有效期显示是否生效（北京时间自然日，含结束日当天）。</view>
+					<view class="row">
+						<input v-model.trim="dailyCapWlKeyword" class="input" placeholder="搜索：商户编号 / 机具号" />
+						<button size="mini" :loading="loading" @click="searchDailyCapWhitelist">搜索</button>
+						<button size="mini" :loading="loading" @click="resetDailyCapWhitelistSearch">清空搜索</button>
+					</view>
+					<view class="row">
+						<input
+							v-model.trim="dailyCapWlForm.ids"
+							class="input flex"
+							placeholder="加入：商户编号 / 机具号，多个用逗号或换行"
+						/>
+					</view>
+					<view class="row">
+						<label class="chk" @click="dailyCapWlForm.permanent = !dailyCapWlForm.permanent">
+							<checkbox :checked="dailyCapWlForm.permanent" />
+							<text>永久有效</text>
+						</label>
+						<picker
+							v-if="!dailyCapWlForm.permanent"
+							mode="date"
+							:value="dailyCapWlForm.startDate"
+							@change="onDailyCapWlStart"
+						>
+							<view class="picker">开始 {{ dailyCapWlForm.startDate || '选日期' }}</view>
+						</picker>
+						<picker
+							v-if="!dailyCapWlForm.permanent"
+							mode="date"
+							:value="dailyCapWlForm.endDate"
+							@change="onDailyCapWlEnd"
+						>
+							<view class="picker">结束 {{ dailyCapWlForm.endDate || '选日期' }}</view>
+						</picker>
+						<input v-model.trim="dailyCapWlForm.remark" class="input" placeholder="备注" />
+						<button size="mini" type="primary" :loading="loading" @click="addDailyCapWhitelist">加入</button>
+					</view>
+					<uni-table border stripe :loading="loading" empty-text="暂无白名单">
+						<uni-tr>
+							<uni-th width="110">商户</uni-th>
+							<uni-th width="100">手机</uni-th>
+							<uni-th width="140">商户编号</uni-th>
+							<uni-th width="80">状态</uni-th>
+							<uni-th width="160">有效期</uni-th>
+							<uni-th width="140">加入时间</uni-th>
+							<uni-th width="80">操作人</uni-th>
+							<uni-th>备注</uni-th>
+							<uni-th width="80">操作</uni-th>
+						</uni-tr>
+						<uni-tr v-for="item in dailyCapWlList" :key="item.id">
+							<uni-td>{{ item.name }}</uni-td>
+							<uni-td>{{ item.mobile || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.userId }}</uni-td>
+							<uni-td>
+								<text :class="item.active ? 'tag-on' : 'tag-off'">{{ item.activeText || '-' }}</text>
+							</uni-td>
+							<uni-td>
+								{{ item.permanent ? '永久' : `${item.startDate || '-'} ~ ${item.endDate || '-'}` }}
+							</uni-td>
+							<uni-td>{{ item.at || '-' }}</uni-td>
+							<uni-td>{{ item.by || '-' }}</uni-td>
+							<uni-td>{{ item.remark || '-' }}</uni-td>
+							<uni-td>
+								<button size="mini" type="warn" plain @click="removeDailyCapWhitelist(item)">移出</button>
+							</uni-td>
+						</uni-tr>
+					</uni-table>
+					<view class="uni-pagination-box">
+						<uni-pagination
+							show-icon
+							:page-size="dailyCapWlPage.pageSize"
+							v-model="dailyCapWlPage.currentPage"
+							:total="dailyCapWlPage.total"
+							@change="loadDailyCapWhitelist"
+						/>
+					</view>
+				</view>
+
+				<view v-else class="card">
+					<view class="hint">记录用户确认收款时因日盘额度不足被拦截的提现单（单据状态不变，可稍后重试）。</view>
+					<view class="row">
+						<input
+							v-model.trim="dailyCapLogKeyword"
+							class="input flex"
+							placeholder="搜索：商户编号 / 提现单号 / 机具号"
+						/>
+						<button size="mini" :loading="loading" @click="searchDailyCapLogs">搜索</button>
+						<button size="mini" :loading="loading" @click="resetDailyCapLogSearch">清空</button>
+					</view>
+					<uni-table border stripe :loading="loading" empty-text="暂无限额日志">
+						<uni-tr>
+							<uni-th width="150">拦截时间</uni-th>
+							<uni-th width="110">商户</uni-th>
+							<uni-th width="140">商户编号</uni-th>
+							<uni-th width="150">提现单号</uni-th>
+							<uni-th width="90">应付金额</uni-th>
+							<uni-th width="100">微信状态</uni-th>
+							<uni-th>拦截明细</uni-th>
+						</uni-tr>
+						<uni-tr v-for="item in dailyCapLogList" :key="item.id">
+							<uni-td>{{ item.blockTime || '-' }}</uni-td>
+							<uni-td>{{ item.name }}</uni-td>
+							<uni-td class="tiny">{{ item.merchantUserId || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.withdrawNo || '-' }}</uni-td>
+							<uni-td>{{ Number(item.payable || 0).toFixed(2) }}</uni-td>
+							<uni-td>{{ item.transferState || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.detail || '-' }}</uni-td>
+						</uni-tr>
+					</uni-table>
+					<view class="uni-pagination-box">
+						<uni-pagination
+							show-icon
+							:page-size="dailyCapLogPage.pageSize"
+							v-model="dailyCapLogPage.currentPage"
+							:total="dailyCapLogPage.total"
+							@change="loadDailyCapLogs"
+						/>
+					</view>
+				</view>
+			</template>
 		</view>
 
 		<uni-popup ref="slicePopup" type="center">
@@ -381,19 +529,28 @@
 import * as XLSX from 'xlsx';
 import { syncOpsListPageSize } from '@/pages/operations/utils/sync-page-size.js';
 
+function todayYmd() {
+	const d = new Date();
+	const p = (n) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 export default {
 	data() {
 		return {
-			/** 一级：login=按登录时间优化，flow=按流水优化 */
+			/** 一级：login / flow / dailyCap */
 			mode: 'login',
 			/** 登录时间优化下二级：run / whitelist / logs */
 			loginTab: 'run',
 			/** 流水优化下二级：whitelist / logs */
 			flowTab: 'whitelist',
+			/** 日盘限额下二级：whitelist / logs */
+			dailyCapTab: 'whitelist',
 			loading: false,
 			running: false,
 			enabled: false,
 			flowEnabled: false,
+			dailyCapEnabled: false,
 			previewList: [],
 			previewSelected: {},
 			previewPage: { currentPage: 1, pageSize: 5, total: 0 },
@@ -416,6 +573,19 @@ export default {
 			flowLogList: [],
 			flowLogPage: { currentPage: 1, pageSize: 20, total: 0 },
 			logPageSizeRange: [20, 50, 100],
+			dailyCapWlKeyword: '',
+			dailyCapWlList: [],
+			dailyCapWlPage: { currentPage: 1, pageSize: 20, total: 0 },
+			dailyCapWlForm: {
+				ids: '',
+				remark: '',
+				permanent: true,
+				startDate: todayYmd(),
+				endDate: ''
+			},
+			dailyCapLogKeyword: '',
+			dailyCapLogList: [],
+			dailyCapLogPage: { currentPage: 1, pageSize: 20, total: 0 },
 			sliceMerchant: {},
 			sliceList: []
 		};
@@ -523,6 +693,12 @@ export default {
 				else await this.loadFlowLogs();
 				return;
 			}
+			if (this.mode === 'dailyCap') {
+				await this.loadDailyCapEnabled();
+				if (this.dailyCapTab === 'whitelist') await this.loadDailyCapWhitelist();
+				else await this.loadDailyCapLogs();
+				return;
+			}
 			await this.loadEnabled();
 			if (this.loginTab === 'run') await this.preview();
 			else if (this.loginTab === 'whitelist') await this.loadWhitelist();
@@ -544,12 +720,18 @@ export default {
 			if (t === 'whitelist') this.loadFlowWhitelist();
 			if (t === 'logs') this.loadFlowLogs();
 		},
+		switchDailyCapTab(t) {
+			this.dailyCapTab = t;
+			if (t === 'whitelist') this.loadDailyCapWhitelist();
+			if (t === 'logs') this.loadDailyCapLogs();
+		},
 		async loadEnabled() {
 			try {
 				const res = await this.$request('bizConfigGet', {}, { functionName: 'merchant' });
 				if (res.code === 0) {
 					this.enabled = !!(res.data && res.data.pointsOptimizeLoginEnabled);
 					this.flowEnabled = !!(res.data && res.data.pointsOptimizeFlowEnabled);
+					this.dailyCapEnabled = !!(res.data && res.data.withdrawDailyCapEnabled);
 				}
 			} catch (e) {}
 		},
@@ -558,6 +740,138 @@ export default {
 				const res = await this.$request('bizConfigGet', {}, { functionName: 'merchant' });
 				if (res.code === 0) this.flowEnabled = !!(res.data && res.data.pointsOptimizeFlowEnabled);
 			} catch (e) {}
+		},
+		async loadDailyCapEnabled() {
+			try {
+				const res = await this.$request('bizConfigGet', {}, { functionName: 'merchant' });
+				if (res.code === 0) {
+					this.dailyCapEnabled = !!(res.data && res.data.withdrawDailyCapEnabled);
+				}
+			} catch (e) {}
+		},
+		onDailyCapWlStart(e) {
+			this.dailyCapWlForm.startDate = e.detail.value;
+		},
+		onDailyCapWlEnd(e) {
+			this.dailyCapWlForm.endDate = e.detail.value;
+		},
+		searchDailyCapWhitelist() {
+			this.dailyCapWlPage.currentPage = 1;
+			this.loadDailyCapWhitelist();
+		},
+		resetDailyCapWhitelistSearch() {
+			this.dailyCapWlKeyword = '';
+			this.searchDailyCapWhitelist();
+		},
+		async loadDailyCapWhitelist() {
+			this.loading = true;
+			try {
+				const res = await this.$request(
+					'withdrawDailyCapWhitelistList',
+					{
+						page: this.dailyCapWlPage.currentPage,
+						pageSize: this.dailyCapWlPage.pageSize,
+						keyword: this.dailyCapWlKeyword
+					},
+					{ functionName: 'merchant' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '加载失败', icon: 'none' });
+					return;
+				}
+				this.dailyCapWlList = (res.data && res.data.list) || [];
+				this.dailyCapWlPage.total = Number((res.data && res.data.total) || 0);
+			} finally {
+				this.loading = false;
+			}
+		},
+		async addDailyCapWhitelist() {
+			if (!String(this.dailyCapWlForm.ids || '').trim()) {
+				uni.showToast({ title: '请填写商户编号或机具号', icon: 'none' });
+				return;
+			}
+			if (!this.dailyCapWlForm.permanent && !this.dailyCapWlForm.endDate) {
+				uni.showToast({ title: '请选择结束日期或勾选永久', icon: 'none' });
+				return;
+			}
+			this.loading = true;
+			try {
+				const res = await this.$request(
+					'withdrawDailyCapWhitelistAdd',
+					{
+						ids: this.dailyCapWlForm.ids,
+						remark: this.dailyCapWlForm.remark,
+						permanent: !!this.dailyCapWlForm.permanent,
+						startDate: this.dailyCapWlForm.startDate,
+						endDate: this.dailyCapWlForm.endDate
+					},
+					{ functionName: 'merchant' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '加入失败', icon: 'none' });
+					return;
+				}
+				const failed = (res.data && res.data.failed) || [];
+				uni.showToast({
+					title: failed.length ? `成功 ${res.data.ok}，失败 ${failed.length}` : '已加入',
+					icon: failed.length ? 'none' : 'success'
+				});
+				this.dailyCapWlForm.ids = '';
+				this.dailyCapWlForm.remark = '';
+				await this.loadDailyCapWhitelist();
+			} finally {
+				this.loading = false;
+			}
+		},
+		async removeDailyCapWhitelist(item) {
+			const ok = await this.confirmRun(`移出日盘白名单：${item.name || item.userId}？`);
+			if (!ok) return;
+			this.loading = true;
+			try {
+				const res = await this.$request(
+					'withdrawDailyCapWhitelistRemove',
+					{ merchantUserId: item.userId || item.id },
+					{ functionName: 'merchant' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '移出失败', icon: 'none' });
+					return;
+				}
+				uni.showToast({ title: '已移出', icon: 'success' });
+				await this.loadDailyCapWhitelist();
+			} finally {
+				this.loading = false;
+			}
+		},
+		searchDailyCapLogs() {
+			this.dailyCapLogPage.currentPage = 1;
+			this.loadDailyCapLogs();
+		},
+		resetDailyCapLogSearch() {
+			this.dailyCapLogKeyword = '';
+			this.searchDailyCapLogs();
+		},
+		async loadDailyCapLogs() {
+			this.loading = true;
+			try {
+				const res = await this.$request(
+					'withdrawDailyCapBlockLogList',
+					{
+						page: this.dailyCapLogPage.currentPage,
+						pageSize: this.dailyCapLogPage.pageSize,
+						keyword: this.dailyCapLogKeyword
+					},
+					{ functionName: 'merchant' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '加载失败', icon: 'none' });
+					return;
+				}
+				this.dailyCapLogList = (res.data && res.data.list) || [];
+				this.dailyCapLogPage.total = Number((res.data && res.data.total) || 0);
+			} finally {
+				this.loading = false;
+			}
 		},
 		async preview(options = {}) {
 			const resetPage = !!(options && options.resetPage);
@@ -1339,5 +1653,29 @@ export default {
 }
 .op-btns button {
 	margin: 0;
+}
+.picker {
+	height: 32px;
+	line-height: 32px;
+	padding: 0 10px;
+	border: 1px solid #dcdfe6;
+	border-radius: 4px;
+	font-size: 13px;
+	color: #606266;
+	background: #fff;
+}
+.chk {
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	font-size: 13px;
+	color: #606266;
+}
+.tag-on {
+	color: #67c23a;
+	font-weight: 600;
+}
+.tag-off {
+	color: #909399;
 }
 </style>

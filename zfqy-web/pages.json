@@ -856,7 +856,7 @@
 				{
 					"path": "points-optimize/index",
 					"style": {
-						"navigationBarTitleText": "积分优化"
+						"navigationBarTitleText": "优化管理"
 					}
 				}
 			]

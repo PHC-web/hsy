@@ -45,19 +45,27 @@
 						</view>
 					</view>
 
-					<view class="preview-card preview-card--accent-red">
+					<view class="preview-card preview-card--accent-red preview-card--withdraw">
 						<view class="preview-card-head">
 							<view class="preview-icon preview-icon--red"><text class="bi bi-currency-dollar"></text></view>
-							<text class="preview-card-title">提现成功</text>
+							<text class="preview-card-title">提现</text>
 						</view>
-						<view class="preview-metrics preview-metrics--stack">
-							<view class="preview-metric">
-								<text class="preview-metric-value">{{ dashboard.withdrawCount }}</text>
+						<view class="preview-metrics preview-metrics--rows">
+							<view class="preview-metric preview-metric--row">
 								<text class="preview-metric-label">成功单数</text>
+								<text class="preview-metric-value">{{ dashboard.withdrawCount }}</text>
 							</view>
-							<view class="preview-metric">
-								<text class="preview-metric-value preview-metric-value--money">{{ toMoney(dashboard.withdrawAmount) }}</text>
+							<view class="preview-metric preview-metric--row">
 								<text class="preview-metric-label">成功金额</text>
+								<text class="preview-metric-value preview-metric-value--money">{{ toMoney(dashboard.withdrawAmount) }}</text>
+							</view>
+							<view class="preview-metric preview-metric--row">
+								<text class="preview-metric-label">今日流水</text>
+								<text class="preview-metric-value preview-metric-value--money">{{ toMoney(dashboard.todayTradeAmount) }}</text>
+							</view>
+							<view class="preview-metric preview-metric--row preview-metric--highlight-red">
+								<text class="preview-metric-label">今日剩余额度</text>
+								<text class="preview-metric-value preview-metric-value--money">{{ toMoney(dashboard.todayDailyCapRemaining) }}</text>
 							</view>
 						</view>
 					</view>
@@ -311,7 +319,6 @@
 						>{{ opt.label }}</view>
 					</view>
 				</view>
-				<view class="chart-disabled-hint">图表统计已暂时关闭，界面保留，数据优化后恢复</view>
 				<view class="chart-grid">
 					<view class="chart-card">
 						<view class="chart-head">
@@ -386,6 +393,8 @@
 					boundCount: 0,
 					withdrawCount: 0,
 					withdrawAmount: 0,
+					todayTradeAmount: 0,
+					todayDailyCapRemaining: 0,
 					todayActivatedCount: 0,
 					userCount: 0,
 					memberCount: 0,
@@ -417,7 +426,6 @@
 				},
 				trendRangeType: '30d',
 				rangeOptions: [
-					{ label: '今日', value: 'today' },
 					{ label: '本周', value: 'week' },
 					{ label: '本月', value: 'month' },
 					{ label: '近30天', value: '30d' }
@@ -584,6 +592,8 @@
 					d.boundCount = Number(p.boundCount || 0);
 					d.withdrawCount = Number(p.withdrawCount || 0);
 					d.withdrawAmount = Number(p.withdrawAmount || 0);
+					d.todayTradeAmount = Number(p.todayTradeAmount || 0);
+					d.todayDailyCapRemaining = Number(p.todayDailyCapRemaining || 0);
 					d.todayActivatedCount = Number(p.todayActivatedCount || 0);
 					d.userCount = Number(p.userCount || 0);
 					d.memberCount = Number(p.memberCount || 0);
@@ -724,11 +734,14 @@
 			async warmHomeCacheInBackground(rangeType, parts) {
 				const list =
 					Array.isArray(parts) && parts.length
-						? parts.filter((p) => p !== 'trend')
-						: ['preview', 'summary', 'withdrawTop', 'pendingFrozen', 'withdrawRate'];
+						? parts.slice()
+						: ['preview', 'summary', 'trend', 'withdrawTop', 'pendingFrozen', 'withdrawRate'];
 				if (!list.length) return;
 				try {
 					const payload = { parts: list };
+					if (list.includes('trend')) {
+						payload.rangeTypes = [rangeType || this.trendRangeType || '30d'];
+					}
 					await this.$request('adminHomeCacheRefresh', payload, { functionName: 'merchant' });
 				} catch (e) {
 					console.error('warmHomeCacheInBackground', e);
@@ -764,15 +777,14 @@
 						hit.withdrawRate
 					);
 					const kickWarm = (parts) => {
-						// 临时关闭数据统计：不要再请求 trend 预热（会超时刷错误日志）
-						const filtered = (Array.isArray(parts) ? parts : []).filter((p) => p !== 'trend');
+						const filtered = Array.isArray(parts) ? parts.slice() : [];
 						if (!filtered.length) return;
 						this.warmHomeCacheInBackground(rangeType, filtered).then(() =>
 							this.scheduleHomeStatsRetryIfStale(true)
 						);
 					};
 					if (!hasRemote) {
-						kickWarm(['preview', 'summary', 'withdrawTop', 'pendingFrozen', 'withdrawRate']);
+						kickWarm(['preview', 'summary', 'trend', 'withdrawTop', 'pendingFrozen', 'withdrawRate']);
 						this.scheduleHomeStatsRetryIfStale(true);
 					} else if (
 						!(
@@ -787,6 +799,7 @@
 						const baseParts = [];
 						if (!hit.preview) baseParts.push('preview');
 						if (!hit.summary) baseParts.push('summary');
+						if (!hit.trend) baseParts.push('trend');
 						if (!hit.withdrawTop) baseParts.push('withdrawTop');
 						if (!hit.pendingFrozen) baseParts.push('pendingFrozen');
 						if (!hit.withdrawRate) baseParts.push('withdrawRate');
@@ -912,7 +925,6 @@
 			},
 			trendRangeLabelText() {
 				const m = {
-					today: '今日',
 					week: '本周',
 					month: '本月',
 					'30d': '近30日'
@@ -1549,8 +1561,9 @@
 
 .preview-grid {
 	display: grid;
-	grid-template-columns: repeat(4, minmax(0, 1fr));
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1.28fr) minmax(0, 1fr) minmax(0, 1fr);
 	gap: 14px;
+	align-items: stretch;
 }
 
 .preview-card {
@@ -1629,6 +1642,11 @@
 	grid-template-columns: 1fr;
 }
 
+.preview-metrics--rows {
+	grid-template-columns: 1fr;
+	gap: 6px;
+}
+
 .preview-metrics--user {
 	grid-template-columns: repeat(2, minmax(0, 1fr));
 }
@@ -1650,6 +1668,45 @@
 	border: 1px solid rgba(148, 163, 184, 0.12);
 }
 
+.preview-metric--row {
+	flex-direction: row;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px;
+	text-align: left;
+	padding: 9px 10px;
+}
+
+.preview-metric--row .preview-metric-label {
+	margin-top: 0;
+	flex-shrink: 0;
+	font-size: 12px;
+	color: #64748b;
+}
+
+.preview-metric--row .preview-metric-value {
+	flex: 1;
+	min-width: 0;
+	text-align: right;
+	font-size: clamp(14px, 1.15vw, 18px);
+}
+
+.preview-metric--row .preview-metric-value--money {
+	font-size: clamp(13px, 1.05vw, 16px);
+	letter-spacing: -0.02em;
+	overflow-wrap: anywhere;
+	word-break: break-all;
+}
+
+.preview-card--withdraw {
+	display: flex;
+	flex-direction: column;
+}
+
+.preview-card--withdraw .preview-metrics--rows {
+	flex: 1;
+}
+
 .preview-metric--highlight {
 	background: linear-gradient(145deg, #f5f3ff 0%, #ede9fe 100%);
 	border-color: rgba(124, 58, 237, 0.15);
@@ -1657,6 +1714,15 @@
 
 .preview-metric--highlight .preview-metric-value {
 	color: #6d28d9;
+}
+
+.preview-metric--highlight-red {
+	background: linear-gradient(145deg, #fff1f2 0%, #ffe4e6 100%);
+	border-color: rgba(220, 38, 38, 0.14);
+}
+
+.preview-metric--highlight-red .preview-metric-value {
+	color: #b91c1c;
 }
 
 .preview-metric--rate .preview-metric-value {
@@ -1672,7 +1738,8 @@
 }
 
 .preview-metric-value--money {
-	font-size: clamp(15px, 1.35vw, 20px);
+	font-size: clamp(13px, 1.2vw, 18px);
+	max-width: 100%;
 }
 
 .preview-metric-unit {
@@ -1958,12 +2025,6 @@
 
 	.chart-panel {
 		margin-top: 16px;
-	}
-	.chart-disabled-hint {
-		margin: -4px 0 12px;
-		font-size: 12px;
-		color: #94a3b8;
-		line-height: 1.5;
 	}
 .panel-head {
 	display: flex;
