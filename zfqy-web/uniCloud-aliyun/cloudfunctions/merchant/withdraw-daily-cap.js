@@ -150,8 +150,11 @@ function createWithdrawDailyCapApi(deps) {
 	}
 
 	/**
-	 * 已用：待打款/打款中/已到账；审核中、拒绝、退回、失效不计入。
-	 * 金额：未到账 payable，已到账 payable（本系统实际到账额）。
+	 * 已用：仅「已真正占用日盘额度」的单。
+	 * - 已到账 received
+	 * - 或用户确认收款之后的微信态 PROCESSING / SUCCESS（钱已在走）
+	 * 不含 WAIT_USER_CONFIRM / ACCEPTED 等「待用户确认」：拦截后单据不变、可重试，
+	 * 不得占坑；额度释放后谁先确认成功算谁的。
 	 * 按 create_time 落在当日；excludeId 排除本单避免重复。
 	 */
 	async function sumTodayUsedWithdrawYuan(dayStart, dayEnd, excludeId) {
@@ -161,7 +164,11 @@ function createWithdrawDailyCapApi(deps) {
 			{ create_time: _.gte(dayStart) },
 			{ create_time: _.lte(dayEnd) },
 			{ arrival_status: _.nin(['returned', 'expired']) },
-			_.or([{ audit_status: _.exists(false) }, { audit_status: _.nin(['pending', 'rejected']) }])
+			_.or([{ audit_status: _.exists(false) }, { audit_status: _.nin(['pending', 'rejected']) }]),
+			_.or([
+				{ arrival_status: 'received' },
+				{ transfer_state: _.in(['SUCCESS', 'PROCESSING']) }
+			])
 		];
 		if (excludeId) parts.push({ _id: _.neq(excludeId) });
 		try {

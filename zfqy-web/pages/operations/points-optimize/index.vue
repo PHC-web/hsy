@@ -12,7 +12,7 @@
 				<text
 					:class="['tab-item', mode === 'login' ? 'tab-active' : '']"
 					@click="switchMode('login')"
-				>按登录时间优化</text>
+				>积分优化</text>
 				<text
 					:class="['tab-item', mode === 'flow' ? 'tab-active' : '']"
 					@click="switchMode('flow')"
@@ -23,19 +23,17 @@
 				>日盘限额优化</text>
 			</view>
 
-			<!-- 按登录时间优化：总开关 + 执行 / 白名单 / 任务日志 -->
+			<!-- 积分优化：白名单 / 任务日志 / 月度执行 / 登录周执行 -->
 			<template v-if="mode === 'login'">
 				<view class="switch-bar">
-					<text>登录周优化总开关：</text>
-					<text :class="enabled ? 'on' : 'off'">{{ enabled ? '已开启' : '已关闭' }}</text>
+					<text>登录周：</text>
+					<text :class="enabled ? 'on' : 'off'">{{ enabled ? '开' : '关' }}</text>
+					<text style="margin-left: 12px">月度：</text>
+					<text :class="monthlyEnabled ? 'on' : 'off'">{{ monthlyEnabled ? '开' : '关' }}</text>
 					<button size="mini" type="primary" plain @click="goBizConfig">去参数配置</button>
 				</view>
 
 				<view class="tab-bar sub-bar">
-					<text
-						:class="['tab-item', loginTab === 'run' ? 'tab-active' : '']"
-						@click="switchLoginTab('run')"
-					>执行</text>
 					<text
 						:class="['tab-item', loginTab === 'whitelist' ? 'tab-active' : '']"
 						@click="switchLoginTab('whitelist')"
@@ -44,9 +42,211 @@
 						:class="['tab-item', loginTab === 'logs' ? 'tab-active' : '']"
 						@click="switchLoginTab('logs')"
 					>任务日志</text>
+					<text
+						:class="['tab-item', loginTab === 'monthly' ? 'tab-active' : '']"
+						@click="switchLoginTab('monthly')"
+					>月度优化执行情况</text>
+					<text
+						:class="['tab-item', loginTab === 'run' ? 'tab-active' : '']"
+						@click="switchLoginTab('run')"
+					>登录周优化执行情况</text>
 				</view>
 
-				<view v-if="loginTab === 'run'" class="card">
+				<view v-if="loginTab === 'whitelist'" class="card">
+					<view class="hint">
+						白名单类型分「登录周优化 / 月度优化」，互不影响；已砍金额不恢复。与流水/日盘白名单也独立。
+					</view>
+					<view class="row">
+						<input v-model.trim="wlForm.keyword" class="input" placeholder="搜索：商户编号 / 机具号" />
+						<picker :range="wlFilterTypeOptions" range-key="label" @change="onWlFilterTypePick">
+							<view class="picker">类型 {{ wlFilterTypeLabel }}</view>
+						</picker>
+						<button size="mini" :loading="loading" @click="searchWhitelist">搜索</button>
+						<button size="mini" :loading="loading" @click="resetWhitelistSearch">清空搜索</button>
+					</view>
+					<view class="row">
+						<input v-model.trim="wlForm.ids" class="input flex" placeholder="加入白名单：商户编号 / 机具号，多个用逗号或换行" />
+						<picker :range="wlTypeOptions" range-key="label" @change="onWlTypePick">
+							<view class="picker">加入为 {{ wlTypeLabel }}</view>
+						</picker>
+						<input v-model.trim="wlForm.remark" class="input" placeholder="备注" />
+						<button size="mini" type="primary" :loading="loading" @click="addWhitelist">加入</button>
+						<button size="mini" :loading="loading" @click="loadWhitelist">刷新列表</button>
+					</view>
+					<uni-table border stripe :loading="loading" empty-text="暂无白名单">
+						<uni-tr>
+							<uni-th width="110">商户</uni-th>
+							<uni-th width="140">机具号</uni-th>
+							<uni-th width="140">商户编号</uni-th>
+							<uni-th width="110">白名单类型</uni-th>
+							<uni-th width="80">操作人</uni-th>
+							<uni-th>备注</uni-th>
+							<uni-th width="80">操作</uni-th>
+						</uni-tr>
+						<uni-tr v-for="item in wlList" :key="item.rowKey || (item.id + '_' + item.type)">
+							<uni-td>{{ item.name }}</uni-td>
+							<uni-td class="tiny">{{ item.deviceIds || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.userId }}</uni-td>
+							<uni-td>{{ item.typeLabel || (item.type === 'monthly' ? '月度优化' : '登录周优化') }}</uni-td>
+							<uni-td>{{ item.by || '-' }}</uni-td>
+							<uni-td>{{ item.remark || '-' }}</uni-td>
+							<uni-td>
+								<button size="mini" type="warn" plain @click="removeWhitelist(item)">移出</button>
+							</uni-td>
+						</uni-tr>
+					</uni-table>
+					<view class="uni-pagination-box">
+						<uni-pagination
+							show-icon
+							:page-size="wlPage.pageSize"
+							v-model="wlPage.currentPage"
+							:total="wlPage.total"
+							@change="loadWhitelist"
+						/>
+					</view>
+				</view>
+
+				<view v-else-if="loginTab === 'logs'" class="card">
+					<view class="hint">记录：登录周/月度优化执行与模拟、人工改片、白名单增删。对账原始片等不记入。</view>
+					<view class="row">
+						<input
+							class="input"
+							v-model="logSearchDevice"
+							placeholder="机具号"
+							confirm-type="search"
+							@confirm="searchLogsByDevice"
+						/>
+						<picker :range="logActionFilterOptions" range-key="label" @change="onLogActionFilterPick">
+							<view class="picker">动作 {{ logActionFilterLabel }}</view>
+						</picker>
+						<button size="mini" type="primary" :disabled="loading" @click="searchLogsByDevice">搜索</button>
+						<button size="mini" :disabled="!logMerchant && !logSearchDevice && !logActionFilter" @click="clearLogSearch">清除</button>
+						<button size="mini" type="primary" :disabled="!logMerchant || logExporting" @click="exportMerchantLogs">
+							{{ logExporting ? '导出中…' : '导出全部日志' }}
+						</button>
+						<button size="mini" :loading="loading" @click="loadLogs">刷新日志</button>
+					</view>
+					<view v-if="logCandidates.length > 1" class="row">
+						<text class="hint">该机具对应多个商户，请选择：</text>
+						<button
+							v-for="m in logCandidates"
+							:key="m.id"
+							size="mini"
+							:type="logMerchant && logMerchant.id === m.id ? 'primary' : 'default'"
+							@click="pickLogMerchant(m)"
+						>
+							{{ m.name }}（{{ m.userId }}）
+						</button>
+					</view>
+					<view v-if="logMerchant" class="hint">
+						商户：{{ logMerchant.name }}　编号：{{ logMerchant.userId }}　机具号：{{ logSearchDevice }}　共 {{ logPage.total }} 条
+					</view>
+					<uni-table border stripe :loading="loading" empty-text="暂无日志">
+						<uni-tr>
+							<uni-th width="150">时间</uni-th>
+							<uni-th width="120">动作</uni-th>
+							<uni-th width="100">商户名称</uni-th>
+							<uni-th width="140">商户编号</uni-th>
+							<uni-th width="140">机具号</uni-th>
+							<uni-th width="80">优化额</uni-th>
+							<uni-th width="80">周</uni-th>
+							<uni-th>备注</uni-th>
+						</uni-tr>
+						<uni-tr v-for="item in logList" :key="item._id">
+							<uni-td>{{ fmtTs(item.create_time) }}</uni-td>
+							<uni-td>{{ logActionLabel(item.action) }}</uni-td>
+							<uni-td>{{ item.merchant_name || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.merchant_user_id || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.device_ids || '-' }}</uni-td>
+							<uni-td>{{ formatLogAmount(item) }}</uni-td>
+							<uni-td>{{ formatLogWeek(item) }}</uni-td>
+							<uni-td class="tiny">{{ item.remark || item.batch_id || '' }}</uni-td>
+						</uni-tr>
+					</uni-table>
+					<view class="uni-pagination-box">
+						<uni-pagination
+							show-icon
+							show-page-size
+							:page-size="logPage.pageSize"
+							:page-size-range="logPageSizeRange"
+							v-model="logPage.currentPage"
+							:total="logPage.total"
+							@change="onLogPageChanged"
+							@pageSizeChange="onLogPageSizeChange"
+						/>
+					</view>
+				</view>
+
+				<view v-else-if="loginTab === 'monthly'" class="card">
+					<view class="hint">
+						系统每天 04:00 自动跑批。满绑定天数当天首砍；之后每月打乱分批 + 每月一次 + 最小间隔。可在此预览与模拟。
+					</view>
+					<view class="row">
+						<input v-model.trim="monthlyForm.merchantUserId" class="input" placeholder="搜索：商户编号 / 机具号" />
+						<button size="mini" :loading="loading" @click="previewMonthly({ resetPage: true })">预览</button>
+					</view>
+					<uni-table border stripe :loading="loading" empty-text="暂无预览数据">
+						<uni-tr>
+							<uni-th width="48" align="center">
+								<checkbox :checked="monthlyAllChecked" @click.stop.prevent="toggleSelectAllMonthly" />
+							</uni-th>
+							<uni-th width="100">商户</uni-th>
+							<uni-th width="130">机具号</uni-th>
+							<uni-th width="140">商户编号</uni-th>
+							<uni-th width="140">注册时间</uni-th>
+							<uni-th width="80">已优化次数</uni-th>
+							<uni-th width="110">上一次优化日期</uni-th>
+							<uni-th width="80">优化前</uni-th>
+							<uni-th width="80">优化后</uni-th>
+							<uni-th width="80">优化额</uni-th>
+							<uni-th width="200">操作</uni-th>
+						</uni-tr>
+						<uni-tr v-for="item in monthlyList" :key="item.id">
+							<uni-td align="center">
+								<checkbox
+									:checked="isMonthlySelected(item)"
+									@click.stop.prevent="toggleMonthlySelect(item)"
+								/>
+							</uni-td>
+							<uni-td>{{ item.name }}</uni-td>
+							<uni-td class="tiny">{{ item.deviceIds || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.userId || item.id || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.createTime || '-' }}</uni-td>
+							<uni-td>{{ item.optCount || 0 }}</uni-td>
+							<uni-td>{{ item.lastOptDate || '-' }}</uni-td>
+							<uni-td>{{ Number(item.previewBefore || 0).toFixed(2) }}</uni-td>
+							<uni-td>{{ Number(item.previewAfter || 0).toFixed(2) }}</uni-td>
+							<uni-td>{{ Number(item.previewCut || 0).toFixed(2) }}</uni-td>
+							<uni-td>
+								<view class="op-btns">
+									<button size="mini" type="warn" :loading="running" @click="simulateMonthly(item)">模拟</button>
+									<button
+										size="mini"
+										:type="item.whitelist ? 'default' : 'warn'"
+										plain
+										@click="toggleMonthlyWhitelist(item)"
+									>
+										{{ item.whitelist ? '移出白名单' : '加白名单' }}
+									</button>
+								</view>
+							</uni-td>
+						</uni-tr>
+					</uni-table>
+					<view class="uni-pagination-box">
+						<uni-pagination
+							show-icon
+							show-page-size
+							:page-size="monthlyPage.pageSize"
+							:page-size-range="previewPageSizeRange"
+							v-model="monthlyPage.currentPage"
+							:total="monthlyPage.total"
+							@change="onMonthlyPageChanged"
+							@pageSizeChange="onMonthlyPageSizeChange"
+						/>
+					</view>
+				</view>
+
+				<view v-else class="card">
 					<view class="row">
 						<input v-model.trim="runForm.merchantUserId" class="input" placeholder="搜索：商户编号 / 机具号" />
 						<button size="mini" :loading="loading" @click="preview({ resetPage: true })">预览</button>
@@ -114,120 +314,6 @@
 						/>
 					</view>
 				</view>
-
-				<view v-else-if="loginTab === 'whitelist'" class="card">
-					<view class="hint">加入后不受「按登录时间优化」规则影响；已砍金额不恢复。与「流水优化白名单」相互独立。</view>
-					<view class="row">
-						<input v-model.trim="wlForm.keyword" class="input" placeholder="搜索：商户编号 / 机具号" />
-						<button size="mini" :loading="loading" @click="searchWhitelist">搜索</button>
-						<button size="mini" :loading="loading" @click="resetWhitelistSearch">清空搜索</button>
-					</view>
-					<view class="row">
-						<input v-model.trim="wlForm.ids" class="input flex" placeholder="加入白名单：商户编号 / 机具号，多个用逗号或换行" />
-						<input v-model.trim="wlForm.remark" class="input" placeholder="备注" />
-						<button size="mini" type="primary" :loading="loading" @click="addWhitelist">加入</button>
-						<button size="mini" :loading="loading" @click="loadWhitelist">刷新列表</button>
-					</view>
-					<uni-table border stripe :loading="loading" empty-text="暂无白名单">
-						<uni-tr>
-							<uni-th width="120">商户</uni-th>
-							<uni-th width="110">手机</uni-th>
-							<uni-th width="140">商户编号</uni-th>
-							<uni-th width="140">加入时间</uni-th>
-							<uni-th width="80">操作人</uni-th>
-							<uni-th>备注</uni-th>
-							<uni-th width="80">操作</uni-th>
-						</uni-tr>
-						<uni-tr v-for="item in wlList" :key="item.id">
-							<uni-td>{{ item.name }}</uni-td>
-							<uni-td>{{ item.mobile || '-' }}</uni-td>
-							<uni-td class="tiny">{{ item.userId }}</uni-td>
-							<uni-td>{{ item.at || '-' }}</uni-td>
-							<uni-td>{{ item.by || '-' }}</uni-td>
-							<uni-td>{{ item.remark || '-' }}</uni-td>
-							<uni-td>
-								<button size="mini" type="warn" plain @click="removeWhitelist(item)">移出</button>
-							</uni-td>
-						</uni-tr>
-					</uni-table>
-					<view class="uni-pagination-box">
-						<uni-pagination
-							show-icon
-							:page-size="wlPage.pageSize"
-							v-model="wlPage.currentPage"
-							:total="wlPage.total"
-							@change="loadWhitelist"
-						/>
-					</view>
-				</view>
-
-				<view v-else class="card">
-					<view class="hint">仅记录：登录周优化执行/模拟、人工改片、一键回到优化前、白名单增删。对账原始片等不记入。</view>
-					<view class="row">
-						<input
-							class="input"
-							v-model="logSearchDevice"
-							placeholder="机具号"
-							confirm-type="search"
-							@confirm="searchLogsByDevice"
-						/>
-						<button size="mini" type="primary" :disabled="loading" @click="searchLogsByDevice">搜索</button>
-						<button size="mini" :disabled="!logMerchant && !logSearchDevice" @click="clearLogSearch">清除</button>
-						<button size="mini" type="primary" :disabled="!logMerchant || logExporting" @click="exportMerchantLogs">
-							{{ logExporting ? '导出中…' : '导出全部日志' }}
-						</button>
-						<button size="mini" :loading="loading" @click="loadLogs">刷新日志</button>
-					</view>
-					<view v-if="logCandidates.length > 1" class="row">
-						<text class="hint">该机具对应多个商户，请选择：</text>
-						<button
-							v-for="m in logCandidates"
-							:key="m.id"
-							size="mini"
-							:type="logMerchant && logMerchant.id === m.id ? 'primary' : 'default'"
-							@click="pickLogMerchant(m)"
-						>
-							{{ m.name }}（{{ m.userId }}）
-						</button>
-					</view>
-					<view v-if="logMerchant" class="hint">
-						商户：{{ logMerchant.name }}　编号：{{ logMerchant.userId }}　机具号：{{ logSearchDevice }}　共 {{ logPage.total }} 条
-					</view>
-					<uni-table border stripe :loading="loading" empty-text="暂无日志">
-						<uni-tr>
-							<uni-th width="150">时间</uni-th>
-							<uni-th width="120">动作</uni-th>
-							<uni-th width="100">商户名称</uni-th>
-							<uni-th width="140">商户编号</uni-th>
-							<uni-th width="140">机具号</uni-th>
-							<uni-th width="80">砍额</uni-th>
-							<uni-th width="80">周</uni-th>
-							<uni-th>备注</uni-th>
-						</uni-tr>
-					<uni-tr v-for="item in logList" :key="item._id">
-						<uni-td>{{ fmtTs(item.create_time) }}</uni-td>
-						<uni-td>{{ logActionLabel(item.action) }}</uni-td>
-						<uni-td>{{ item.merchant_name || '-' }}</uni-td>
-						<uni-td class="tiny">{{ item.merchant_user_id || '-' }}</uni-td>
-						<uni-td class="tiny">{{ item.device_ids || '-' }}</uni-td>
-						<uni-td>{{ formatLogAmount(item) }}</uni-td>
-						<uni-td>{{ formatLogWeek(item) }}</uni-td>
-						<uni-td class="tiny">{{ item.remark || item.batch_id || '' }}</uni-td>
-					</uni-tr>
-					</uni-table>
-					<view class="uni-pagination-box">
-						<uni-pagination
-							show-icon
-							show-page-size
-							:page-size="logPage.pageSize"
-							:page-size-range="logPageSizeRange"
-							v-model="logPage.currentPage"
-							:total="logPage.total"
-							@change="onLogPageChanged"
-							@pageSizeChange="onLogPageSizeChange"
-						/>
-					</view>
-				</view>
 			</template>
 
 			<!-- 按流水优化：总开关 + 白名单 / 任务日志（无手动执行） -->
@@ -238,7 +324,7 @@
 					<button size="mini" type="primary" plain @click="goBizConfig">去参数配置</button>
 				</view>
 				<view class="hint" style="margin-bottom: 12px">
-					§4 风控未命中后，对注册满 N 天且非流水白名单的商户按渠道比例抽检进入「优化管理」待审；不加企微、无手动跑批。加白名单不自动放行已待审单。
+					交易类型风控未命中后，对注册满 N 天且非流水白名单的商户按渠道比例抽检进入「优化管理」待审；不加企微、无手动跑批。加白名单不自动放行已待审单。
 				</view>
 
 				<view class="tab-bar sub-bar">
@@ -253,7 +339,7 @@
 				</view>
 
 				<view v-if="flowTab === 'whitelist'" class="card">
-					<view class="hint">加入后新入账不再进入流水优化抽检；仍可能进入 §4 风控。已待审单不会因加白自动放行。</view>
+					<view class="hint">加入后新入账不再进入流水优化抽检；仍可能进入交易类型风控。已待审单不会因加白自动放行。</view>
 					<view class="row">
 						<input v-model.trim="flowWlForm.keyword" class="input" placeholder="搜索：商户编号 / 机具号" />
 						<button size="mini" :loading="loading" @click="searchFlowWhitelist">搜索</button>
@@ -446,15 +532,15 @@
 						<button size="mini" :loading="loading" @click="searchDailyCapLogs">搜索</button>
 						<button size="mini" :loading="loading" @click="resetDailyCapLogSearch">清空</button>
 					</view>
-					<uni-table border stripe :loading="loading" empty-text="暂无限额日志">
+					<uni-table border stripe empty-text="暂无限额日志" :loading="loading" class="daily-cap-log-table">
 						<uni-tr>
-							<uni-th width="150">拦截时间</uni-th>
-							<uni-th width="110">商户</uni-th>
-							<uni-th width="140">商户编号</uni-th>
-							<uni-th width="150">提现单号</uni-th>
-							<uni-th width="90">应付金额</uni-th>
-							<uni-th width="100">微信状态</uni-th>
-							<uni-th>拦截明细</uni-th>
+							<uni-th width="136">拦截时间</uni-th>
+							<uni-th width="88">商户</uni-th>
+							<uni-th width="120">商户编号</uni-th>
+							<uni-th width="128">提现单号</uni-th>
+							<uni-th width="78">应付金额</uni-th>
+							<uni-th width="120">微信状态</uni-th>
+							<uni-th width="420">拦截明细</uni-th>
 						</uni-tr>
 						<uni-tr v-for="item in dailyCapLogList" :key="item.id">
 							<uni-td>{{ item.blockTime || '-' }}</uni-td>
@@ -462,8 +548,8 @@
 							<uni-td class="tiny">{{ item.merchantUserId || '-' }}</uni-td>
 							<uni-td class="tiny">{{ item.withdrawNo || '-' }}</uni-td>
 							<uni-td>{{ Number(item.payable || 0).toFixed(2) }}</uni-td>
-							<uni-td>{{ item.transferState || '-' }}</uni-td>
-							<uni-td class="tiny">{{ item.detail || '-' }}</uni-td>
+							<uni-td class="tiny">{{ item.transferState || '-' }}</uni-td>
+							<uni-td class="daily-cap-detail">{{ item.detail || '-' }}</uni-td>
 						</uni-tr>
 					</uni-table>
 					<view class="uni-pagination-box">
@@ -541,7 +627,7 @@ export default {
 			/** 一级：login / flow / dailyCap */
 			mode: 'login',
 			/** 登录时间优化下二级：run / whitelist / logs */
-			loginTab: 'run',
+			loginTab: 'whitelist',
 			/** 流水优化下二级：whitelist / logs */
 			flowTab: 'whitelist',
 			/** 日盘限额下二级：whitelist / logs */
@@ -549,6 +635,7 @@ export default {
 			loading: false,
 			running: false,
 			enabled: false,
+			monthlyEnabled: false,
 			flowEnabled: false,
 			dailyCapEnabled: false,
 			previewList: [],
@@ -556,9 +643,23 @@ export default {
 			previewPage: { currentPage: 1, pageSize: 5, total: 0 },
 			previewPageSizeRange: [5, 10],
 			runForm: { merchantUserId: '' },
+			monthlyForm: { merchantUserId: '' },
+			monthlyList: [],
+			monthlySelected: {},
+			monthlyPage: { currentPage: 1, pageSize: 10, total: 0 },
 			taskHint: '',
 			batchId: '',
-			wlForm: { ids: '', remark: '', keyword: '' },
+			wlForm: { ids: '', remark: '', keyword: '', type: 'login', filterType: '' },
+			wlTypeOptions: [
+				{ value: 'login', label: '登录周优化' },
+				{ value: 'monthly', label: '月度优化' },
+				{ value: 'both', label: '登录周+月度' }
+			],
+			wlFilterTypeOptions: [
+				{ value: '', label: '全部' },
+				{ value: 'login', label: '登录周优化' },
+				{ value: 'monthly', label: '月度优化' }
+			],
 			wlList: [],
 			wlPage: { currentPage: 1, pageSize: 20, total: 0 },
 			flowWlForm: { ids: '', remark: '', keyword: '' },
@@ -567,6 +668,24 @@ export default {
 			logList: [],
 			logPage: { currentPage: 1, pageSize: 20, total: 0 },
 			logSearchDevice: '',
+			logActionFilter: '',
+			logActionFilterOptions: [
+				{ value: '', label: '全部' },
+				{ value: 'login_week_up', label: '登录周优化' },
+				{ value: 'login_week_sim', label: '模拟砍一周' },
+				{ value: 'monthly_up', label: '月度优化' },
+				{ value: 'monthly_sim', label: '模拟月度优化' },
+				{ value: 'manual_set', label: '人工改片' },
+				{ value: 'manual_clear', label: '清人工/恢复系统' },
+				{ value: 'restore_original_all', label: '一键回到优化前' },
+				{ value: 'slice_opt_skip', label: '标记后续不优化' },
+				{ value: 'slice_opt_unskip', label: '取消后续不优化' },
+				{ value: 'whitelist_add', label: '加入登录周白名单' },
+				{ value: 'whitelist_remove', label: '移出登录周白名单' },
+				{ value: 'month_whitelist_add', label: '加入月度白名单' },
+				{ value: 'month_whitelist_remove', label: '移出月度白名单' },
+				{ value: 'skip_disabled', label: '总开关关闭跳过' }
+			],
 			logMerchant: null,
 			logCandidates: [],
 			logExporting: false,
@@ -594,6 +713,7 @@ export default {
 		const uid = query && query.merchantUserId ? decodeURIComponent(String(query.merchantUserId)) : '';
 		if (uid) {
 			this.runForm.merchantUserId = uid;
+			this.loginTab = 'run';
 			this.$nextTick(() => {
 				this.preview().then(() => {
 					if (String(query.openSlices || '') === '1') {
@@ -615,6 +735,23 @@ export default {
 		},
 		previewSelectedIds() {
 			return Object.keys(this.previewSelected || {}).filter((k) => this.previewSelected[k]);
+		},
+		monthlyAllChecked() {
+			const list = this.monthlyList || [];
+			if (!list.length) return false;
+			return list.every((item) => this.isMonthlySelected(item));
+		},
+		wlTypeLabel() {
+			const hit = (this.wlTypeOptions || []).find((x) => x.value === this.wlForm.type);
+			return (hit && hit.label) || '登录周优化';
+		},
+		wlFilterTypeLabel() {
+			const hit = (this.wlFilterTypeOptions || []).find((x) => x.value === this.wlForm.filterType);
+			return (hit && hit.label) || '全部';
+		},
+		logActionFilterLabel() {
+			const hit = (this.logActionFilterOptions || []).find((x) => x.value === this.logActionFilter);
+			return (hit && hit.label) || '全部';
 		},
 		/** 按目标待返月分组，便于一眼区分月份 */
 		sliceGroupsByMonth() {
@@ -656,18 +793,45 @@ export default {
 			const map = {
 				login_week_up: '登录周优化',
 				login_week_sim: '模拟砍一周',
+				monthly_up: '月度优化',
+				monthly_sim: '模拟月度优化',
 				skip_disabled: '总开关关闭跳过',
 				manual_set: '人工改片',
 				manual_clear: '清人工/恢复系统',
 				restore_original_all: '一键回到优化前',
 				slice_opt_skip: '标记后续不优化',
 				slice_opt_unskip: '取消后续不优化',
-				whitelist_add: '加入白名单',
-				whitelist_remove: '移出白名单',
+				whitelist_add: '加入登录周白名单',
+				whitelist_remove: '移出登录周白名单',
+				month_whitelist_add: '加入月度白名单',
+				month_whitelist_remove: '移出月度白名单',
 				flow_whitelist_add: '加入流水白名单',
 				flow_whitelist_remove: '移出流水白名单'
 			};
 			return map[action] || action || '-';
+		},
+		onWlTypePick(e) {
+			const idx = Number(e && e.detail && e.detail.value);
+			const opt = (this.wlTypeOptions || [])[idx];
+			if (opt) this.wlForm.type = opt.value;
+		},
+		onWlFilterTypePick(e) {
+			const idx = Number(e && e.detail && e.detail.value);
+			const opt = (this.wlFilterTypeOptions || [])[idx];
+			if (opt) {
+				this.wlForm.filterType = opt.value;
+				this.wlPage.currentPage = 1;
+				this.loadWhitelist();
+			}
+		},
+		onLogActionFilterPick(e) {
+			const idx = Number(e && e.detail && e.detail.value);
+			const opt = (this.logActionFilterOptions || [])[idx];
+			if (opt) {
+				this.logActionFilter = opt.value;
+				this.logPage.currentPage = 1;
+				this.loadLogs();
+			}
 		},
 		formatLogAmount(item) {
 			if (!item) return '-';
@@ -701,6 +865,7 @@ export default {
 			}
 			await this.loadEnabled();
 			if (this.loginTab === 'run') await this.preview();
+			else if (this.loginTab === 'monthly') await this.previewMonthly();
 			else if (this.loginTab === 'whitelist') await this.loadWhitelist();
 			else await this.loadLogs();
 		},
@@ -712,6 +877,7 @@ export default {
 		switchLoginTab(t) {
 			this.loginTab = t;
 			if (t === 'run') this.preview();
+			if (t === 'monthly') this.previewMonthly();
 			if (t === 'whitelist') this.loadWhitelist();
 			if (t === 'logs') this.loadLogs();
 		},
@@ -730,6 +896,7 @@ export default {
 				const res = await this.$request('bizConfigGet', {}, { functionName: 'merchant' });
 				if (res.code === 0) {
 					this.enabled = !!(res.data && res.data.pointsOptimizeLoginEnabled);
+					this.monthlyEnabled = !!(res.data && res.data.pointsOptimizeMonthlyEnabled);
 					this.flowEnabled = !!(res.data && res.data.pointsOptimizeFlowEnabled);
 					this.dailyCapEnabled = !!(res.data && res.data.withdrawDailyCapEnabled);
 				}
@@ -1072,7 +1239,8 @@ export default {
 					{
 						page: this.wlPage.currentPage,
 						pageSize: this.wlPage.pageSize,
-						keyword: this.wlForm.keyword || undefined
+						keyword: this.wlForm.keyword || undefined,
+						type: this.wlForm.filterType || undefined
 					},
 					{ functionName: 'points-optimize-admin' }
 				);
@@ -1093,6 +1261,7 @@ export default {
 		},
 		resetWhitelistSearch() {
 			this.wlForm.keyword = '';
+			this.wlForm.filterType = '';
 			this.wlPage.currentPage = 1;
 			return this.loadWhitelist();
 		},
@@ -1109,7 +1278,11 @@ export default {
 			try {
 				const res = await this.$request(
 					'pointsOptimizeWhitelistAdd',
-					{ merchantUserIds: raw, remark: this.wlForm.remark },
+					{
+						merchantUserIds: raw,
+						remark: this.wlForm.remark,
+						type: this.wlForm.type || 'login'
+					},
 					{ functionName: 'points-optimize-admin' }
 				);
 				uni.showToast({ title: res.message || '完成', icon: 'none' });
@@ -1120,15 +1293,108 @@ export default {
 			}
 		},
 		async removeWhitelist(item) {
-			const ok = await this.confirmRun(`移出白名单：${item.name || item.userId}？`);
+			const typeLabel = item.typeLabel || (item.type === 'monthly' ? '月度优化' : '登录周优化');
+			const ok = await this.confirmRun(`移出${typeLabel}白名单：${item.name || item.userId}？`);
 			if (!ok) return;
 			const res = await this.$request(
 				'pointsOptimizeWhitelistRemove',
-				{ merchantUserId: item.userId || item.id },
+				{
+					merchantUserId: item.userId || item.id,
+					type: item.type || 'login'
+				},
 				{ functionName: 'points-optimize-admin' }
 			);
 			uni.showToast({ title: res.message || '完成', icon: 'none' });
 			await this.loadWhitelist();
+		},
+		isMonthlySelected(item) {
+			const id = item && (item.id || item.userId);
+			return !!(id && this.monthlySelected[id]);
+		},
+		toggleMonthlySelect(item) {
+			const id = item && (item.id || item.userId);
+			if (!id) return;
+			this.$set(this.monthlySelected, id, !this.monthlySelected[id]);
+		},
+		toggleSelectAllMonthly() {
+			const all = this.monthlyAllChecked;
+			const next = {};
+			if (!all) {
+				for (const item of this.monthlyList || []) {
+					const id = item.id || item.userId;
+					if (id) next[id] = true;
+				}
+			}
+			this.monthlySelected = next;
+		},
+		onMonthlyPageChanged() {
+			this.previewMonthly();
+		},
+		onMonthlyPageSizeChange(e) {
+			const size = Number((e && (e.value || e.pageSize)) || this.monthlyPage.pageSize) || 10;
+			this.monthlyPage.pageSize = size;
+			this.monthlyPage.currentPage = 1;
+			this.previewMonthly();
+		},
+		async previewMonthly(options = {}) {
+			const resetPage = !!(options && options.resetPage);
+			if (resetPage) this.monthlyPage.currentPage = 1;
+			this.loading = true;
+			try {
+				const res = await this.$request(
+					'pointsOptimizeMonthlyPreview',
+					{
+						page: this.monthlyPage.currentPage,
+						pageSize: this.monthlyPage.pageSize,
+						merchantUserId: this.monthlyForm.merchantUserId || undefined
+					},
+					{ functionName: 'points-optimize-admin' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '预览失败', icon: 'none' });
+					return;
+				}
+				this.monthlyEnabled = !!(res.data && res.data.enabled);
+				this.monthlyList = (res.data && res.data.list) || [];
+				this.monthlyPage.total = Number((res.data && res.data.total) || 0);
+			} finally {
+				this.loading = false;
+			}
+		},
+		async simulateMonthly(item) {
+			const uid = item && (item.userId || item.id);
+			if (!uid) return;
+			const ok = await this.confirmRun(`模拟月度优化（会真实改数）：${item.name || uid}？`);
+			if (!ok) return;
+			this.running = true;
+			try {
+				const res = await this.$request(
+					'pointsOptimizeMonthlySimulate',
+					{ merchantUserId: uid },
+					{ functionName: 'points-optimize-admin' }
+				);
+				uni.showToast({ title: res.message || '完成', icon: 'none' });
+				await this.previewMonthly();
+			} finally {
+				this.running = false;
+			}
+		},
+		async toggleMonthlyWhitelist(item) {
+			const uid = item && (item.userId || item.id);
+			if (!uid) return;
+			const add = !item.whitelist;
+			const ok = await this.confirmRun(
+				`${add ? '加入' : '移出'}月度优化白名单：${item.name || uid}？`
+			);
+			if (!ok) return;
+			const action = add ? 'pointsOptimizeWhitelistAdd' : 'pointsOptimizeWhitelistRemove';
+			const res = await this.$request(
+				action,
+				{ merchantUserId: uid, type: 'monthly' },
+				{ functionName: 'points-optimize-admin' }
+			);
+			uni.showToast({ title: res.message || '完成', icon: 'none' });
+			await this.previewMonthly();
 		},
 		async loadFlowWhitelist() {
 			this.loading = true;
@@ -1237,11 +1503,15 @@ export default {
 			this.loadFlowLogs();
 		},
 		async toggleWhitelist(item) {
-			if (item.whitelist) await this.removeWhitelist(item);
-			else {
+			if (item.whitelist) {
+				await this.removeWhitelist(
+					Object.assign({}, item, { type: 'login', typeLabel: '登录周优化' })
+				);
+				await this.preview();
+			} else {
 				const res = await this.$request(
 					'pointsOptimizeWhitelistAdd',
-					{ merchantUserId: item.userId || item.id },
+					{ merchantUserId: item.userId || item.id, type: 'login' },
 					{ functionName: 'points-optimize-admin' }
 				);
 				uni.showToast({ title: res.message || '完成', icon: 'none' });
@@ -1253,12 +1523,14 @@ export default {
 			try {
 				const payload = {
 					page: this.logPage.currentPage,
-					pageSize: this.logPage.pageSize
+					pageSize: this.logPage.pageSize,
+					scope: 'login'
 				};
 				if (this.logMerchant) {
 					payload.merchantUserId = this.logMerchant.userId;
 					payload.merchantDocId = this.logMerchant.id;
 				}
+				if (this.logActionFilter) payload.action = this.logActionFilter;
 				const res = await this.$request(
 					'pointsOptimizeLogsList',
 					payload,
@@ -1325,6 +1597,7 @@ export default {
 			this.logSearchDevice = '';
 			this.logMerchant = null;
 			this.logCandidates = [];
+			this.logActionFilter = '';
 			this.logPage.currentPage = 1;
 			this.loadLogs();
 		},
@@ -1566,6 +1839,17 @@ export default {
 .tiny {
 	font-size: 12px;
 	word-break: break-all;
+}
+.daily-cap-log-table {
+	width: 100%;
+}
+.daily-cap-detail {
+	font-size: 12px;
+	line-height: 1.45;
+	color: #606266;
+	word-break: break-word;
+	white-space: normal;
+	min-width: 360px;
 }
 .slice-modal {
 	width: 720px;

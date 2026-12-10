@@ -14,10 +14,12 @@ const DB_WRITE_CONCURRENCY = 25;
 /** 待返理论片最多来自「当前月往前 4 个月」的流水（target = source+1..+4） */
 const THEORY_SOURCE_MONTH_LOOKBACK = 4;
 
-/** 任务日志仅保留：登录周优化、人工改片、白名单 */
+/** 任务日志仅保留：登录周优化、月度优化、人工改片、白名单 */
 const TASK_LOG_ACTIONS = [
 	'login_week_up',
 	'login_week_sim',
+	'monthly_up',
+	'monthly_sim',
 	'skip_disabled',
 	'manual_set',
 	'manual_clear',
@@ -25,11 +27,15 @@ const TASK_LOG_ACTIONS = [
 	'slice_opt_skip',
 	'slice_opt_unskip',
 	'whitelist_add',
-	'whitelist_remove'
+	'whitelist_remove',
+	'month_whitelist_add',
+	'month_whitelist_remove'
 ];
 /** 按流水优化：白名单增删（开关变更记在 bizConfig，此处仅白名单） */
 const FLOW_TASK_LOG_ACTIONS = ['flow_whitelist_add', 'flow_whitelist_remove'];
 const TASK_LOG_ACTION_SET = new Set([...TASK_LOG_ACTIONS, ...FLOW_TASK_LOG_ACTIONS]);
+
+const { createMonthlyOptimizeApi } = require('./monthly-optimize.js');
 
 function floor2(n) {
 	const x = Number(n || 0);
@@ -1401,11 +1407,87 @@ function createPointsOptimizeApi(deps) {
 		};
 	}
 
+	function normalizeWhitelistType(raw) {
+		const t = String(raw || 'login').trim().toLowerCase();
+		if (t === 'monthly' || t === 'month' || t === '月度' || t === '月度优化') return 'monthly';
+		if (t === 'both' || t === 'all' || t === '全部') return 'both';
+		return 'login';
+	}
+
+	async function enrichWhitelistDeviceIds(rows) {
+		const list = Array.isArray(rows) ? rows : [];
+		if (!list.length) return list;
+		const keys = [
+			...new Set(
+				list
+					.flatMap((x) => [String(x.userId || ''), String(x.id || '')])
+					.map((s) => s.trim())
+					.filter(Boolean)
+			)
+		];
+		const devicesByBind = new Map();
+		if (keys.length) {
+			try {
+				const machineCol = db.collection('hsy-machine');
+				const CHUNK = 200;
+				for (let i = 0; i < keys.length; i += CHUNK) {
+					const part = keys.slice(i, i + CHUNK);
+					const mr = await machineCol
+						.where(
+							_.and([
+								{ is_deleted: _.neq(true) },
+								{ is_bound: 1 },
+								{ bind_user_id: _.in(part) }
+							])
+						)
+						.field({ device_id: true, bind_user_id: true })
+						.limit(1000)
+						.get();
+					for (const row of mr.data || []) {
+						const uid = String(row.bind_user_id || '').trim();
+						const did = safeText(row.device_id, 80);
+						if (!uid || !did) continue;
+						if (!devicesByBind.has(uid)) devicesByBind.set(uid, []);
+						const arr = devicesByBind.get(uid);
+						if (!arr.includes(did)) arr.push(did);
+					}
+				}
+			} catch (e) {
+				console.error('enrichWhitelistDeviceIds', e);
+			}
+		}
+		return list.map((row) => {
+			const fromBind = [
+				...(devicesByBind.get(String(row.userId || '')) || []),
+				...(devicesByBind.get(String(row.id || '')) || [])
+			];
+			const uniq = [...new Set(fromBind.filter(Boolean))];
+			const snap = safeText(row.snapshotDeviceId, 80);
+			return Object.assign({}, row, {
+				deviceIds: uniq.length ? uniq.join('、') : snap || ''
+			});
+		});
+	}
+
 	async function pointsOptimizeWhitelistList(data = {}) {
 		const page = Math.max(1, Number(data.page) || 1);
 		const pageSize = Math.min(100, Math.max(1, Number(data.pageSize) || 20));
 		const keyword = safeText(data.keyword || data.merchantUserId || data.deviceId, 80);
-		const whereParts = [{ points_opt_whitelist: true }];
+		const rawType = String(data.type || data.whitelistType || '').trim().toLowerCase();
+		const typeFilter =
+			!rawType || rawType === 'all' || rawType === '全部'
+				? ''
+				: normalizeWhitelistType(rawType);
+		const whereParts = [];
+		if (typeFilter === 'login') {
+			whereParts.push({ points_opt_whitelist: true });
+		} else if (typeFilter === 'monthly') {
+			whereParts.push({ points_opt_month_whitelist: true });
+		} else {
+			whereParts.push(
+				_.or([{ points_opt_whitelist: true }, { points_opt_month_whitelist: true }])
+			);
+		}
 		if (keyword) {
 			const hit = await getMerchantByIdOrUserId(keyword);
 			if (!hit) {
@@ -1418,7 +1500,10 @@ function createPointsOptimizeApi(deps) {
 			whereParts.push(_.or(idOr));
 		}
 		const where = whereParts.length === 1 ? whereParts[0] : _.and(whereParts);
+		// 先按商户分页，再展开类型行（一商户可两行）
+		const fetchSize = Math.min(100, pageSize);
 		const countRes = await merchantCollection.where(where).count();
+		const merchantTotal = Number(countRes.total || 0);
 		const listRes = await merchantCollection
 			.where(where)
 			.field({
@@ -1426,32 +1511,71 @@ function createPointsOptimizeApi(deps) {
 				user_id: true,
 				wx_nickname: true,
 				mobile: true,
+				device_id: true,
 				points_opt_whitelist: true,
 				points_opt_whitelist_at: true,
 				points_opt_whitelist_by: true,
 				points_opt_whitelist_remark: true,
+				points_opt_month_whitelist: true,
+				points_opt_month_whitelist_at: true,
+				points_opt_month_whitelist_by: true,
+				points_opt_month_whitelist_remark: true,
 				login_time: true
 			})
-			.orderBy('points_opt_whitelist_at', 'desc')
-			.skip((page - 1) * pageSize)
-			.limit(pageSize)
+			.orderBy('_id', 'desc')
+			.skip((page - 1) * fetchSize)
+			.limit(fetchSize)
 			.get();
-		const list = (listRes.data || []).map((x) => ({
-			id: x._id,
-			userId: x.user_id || x._id,
-			name: x.wx_nickname || '-',
-			mobile: x.mobile || '',
-			remark: x.points_opt_whitelist_remark || '',
-			by: x.points_opt_whitelist_by || '',
-			at: x.points_opt_whitelist_at ? formatTime(x.points_opt_whitelist_at) : '',
-			loginTime: x.login_time ? formatTime(x.login_time) : ''
-		}));
-		return { code: 0, message: 'ok', data: { list, total: countRes.total || 0, page, pageSize } };
+		const expanded = [];
+		for (const x of listRes.data || []) {
+			const base = {
+				id: x._id,
+				userId: x.user_id || x._id,
+				name: x.wx_nickname || '-',
+				mobile: x.mobile || '',
+				snapshotDeviceId: x.device_id || '',
+				loginTime: x.login_time ? formatTime(x.login_time) : ''
+			};
+			if (x.points_opt_whitelist && (!typeFilter || typeFilter === 'login' || typeFilter === 'both')) {
+				expanded.push(
+					Object.assign({}, base, {
+						rowKey: `${x._id}_login`,
+						type: 'login',
+						typeLabel: '登录周优化',
+						remark: x.points_opt_whitelist_remark || '',
+						by: x.points_opt_whitelist_by || '',
+						at: x.points_opt_whitelist_at ? formatTime(x.points_opt_whitelist_at) : ''
+					})
+				);
+			}
+			if (
+				x.points_opt_month_whitelist &&
+				(!typeFilter || typeFilter === 'monthly' || typeFilter === 'both')
+			) {
+				expanded.push(
+					Object.assign({}, base, {
+						rowKey: `${x._id}_monthly`,
+						type: 'monthly',
+						typeLabel: '月度优化',
+						remark: x.points_opt_month_whitelist_remark || '',
+						by: x.points_opt_month_whitelist_by || '',
+						at: x.points_opt_month_whitelist_at ? formatTime(x.points_opt_month_whitelist_at) : ''
+					})
+				);
+			}
+		}
+		const list = await enrichWhitelistDeviceIds(expanded);
+		return {
+			code: 0,
+			message: 'ok',
+			data: { list, total: merchantTotal, page, pageSize: fetchSize }
+		};
 	}
 
 	async function pointsOptimizeWhitelistAdd(data = {}, event = {}) {
 		const operator = getOperator(event);
 		const remark = safeText(data.remark, 200);
+		const wlType = normalizeWhitelistType(data.type || data.whitelistType || 'login');
 		const ids = [];
 		if (Array.isArray(data.merchantUserIds)) {
 			data.merchantUserIds.forEach((x) => {
@@ -1466,27 +1590,51 @@ function createPointsOptimizeApi(deps) {
 		const now = nowTs();
 		let ok = 0;
 		const failed = [];
+		const addLogin = wlType === 'login' || wlType === 'both';
+		const addMonthly = wlType === 'monthly' || wlType === 'both';
 		for (const key of uniq.slice(0, 200)) {
 			const m = await getMerchantByIdOrUserId(key);
 			if (!m) {
 				failed.push(key);
 				continue;
 			}
-			await merchantCollection.doc(m._id).update({
-				points_opt_whitelist: true,
-				points_opt_whitelist_at: now,
-				points_opt_whitelist_by: operator,
-				points_opt_whitelist_remark: remark
-			});
-			await addLog({
-				action: 'whitelist_add',
-				merchant_user_id: m.user_id || m._id,
-				operator,
-				remark
-			});
+			const patch = {};
+			if (addLogin) {
+				Object.assign(patch, {
+					points_opt_whitelist: true,
+					points_opt_whitelist_at: now,
+					points_opt_whitelist_by: operator,
+					points_opt_whitelist_remark: remark
+				});
+			}
+			if (addMonthly) {
+				Object.assign(patch, {
+					points_opt_month_whitelist: true,
+					points_opt_month_whitelist_at: now,
+					points_opt_month_whitelist_by: operator,
+					points_opt_month_whitelist_remark: remark
+				});
+			}
+			await merchantCollection.doc(m._id).update(patch);
+			if (addLogin) {
+				await addLog({
+					action: 'whitelist_add',
+					merchant_user_id: m.user_id || m._id,
+					operator,
+					remark
+				});
+			}
+			if (addMonthly) {
+				await addLog({
+					action: 'month_whitelist_add',
+					merchant_user_id: m.user_id || m._id,
+					operator,
+					remark
+				});
+			}
 			ok += 1;
 		}
-		return { code: 0, message: 'ok', data: { ok, failed } };
+		return { code: 0, message: 'ok', data: { ok, failed, type: wlType } };
 	}
 
 	async function pointsOptimizeWhitelistRemove(data = {}, event = {}) {
@@ -1495,17 +1643,39 @@ function createPointsOptimizeApi(deps) {
 		if (!key) return { code: 400, message: '请传入商户ID' };
 		const m = await getMerchantByIdOrUserId(key);
 		if (!m) return { code: 404, message: '商户不存在' };
-		await merchantCollection.doc(m._id).update({
-			points_opt_whitelist: false,
-			points_opt_whitelist_at: nowTs(),
-			points_opt_whitelist_by: operator
-		});
-		await addLog({
-			action: 'whitelist_remove',
-			merchant_user_id: m.user_id || m._id,
-			operator
-		});
-		return { code: 0, message: 'ok' };
+		const wlType = normalizeWhitelistType(data.type || data.whitelistType || 'login');
+		const now = nowTs();
+		const patch = {};
+		if (wlType === 'login' || wlType === 'both') {
+			Object.assign(patch, {
+				points_opt_whitelist: false,
+				points_opt_whitelist_at: now,
+				points_opt_whitelist_by: operator
+			});
+		}
+		if (wlType === 'monthly' || wlType === 'both') {
+			Object.assign(patch, {
+				points_opt_month_whitelist: false,
+				points_opt_month_whitelist_at: now,
+				points_opt_month_whitelist_by: operator
+			});
+		}
+		await merchantCollection.doc(m._id).update(patch);
+		if (wlType === 'login' || wlType === 'both') {
+			await addLog({
+				action: 'whitelist_remove',
+				merchant_user_id: m.user_id || m._id,
+				operator
+			});
+		}
+		if (wlType === 'monthly' || wlType === 'both') {
+			await addLog({
+				action: 'month_whitelist_remove',
+				merchant_user_id: m.user_id || m._id,
+				operator
+			});
+		}
+		return { code: 0, message: 'ok', data: { type: wlType } };
 	}
 
 	async function pointsFlowOptimizeWhitelistList(data = {}) {
@@ -1863,6 +2033,28 @@ function createPointsOptimizeApi(deps) {
 		}
 	}
 
+	const monthlyApi = createMonthlyOptimizeApi({
+		db,
+		_,
+		merchantCollection,
+		floor2,
+		effectiveOf,
+		safeText,
+		nowTs,
+		addLog,
+		loadSlicesForMerchant,
+		isAutoOptimizableSlice,
+		applySliceDiffsToDb,
+		syncPendingPacketsForSlices,
+		getBizSettings,
+		getOperator,
+		formatTime,
+		invalidateH5MerchantCaches,
+		getMerchantByIdOrUserId,
+		mapPool,
+		DB_WRITE_CONCURRENCY
+	});
+
 	return {
 		pointsOptimizeLoginPreview,
 		pointsOptimizeLoginRun,
@@ -1886,7 +2078,12 @@ function createPointsOptimizeApi(deps) {
 		optimizeLoginWeeks,
 		isLoginOptimizeEnabled,
 		calcDueWeeks,
-		isWhitelisted
+		isWhitelisted,
+		pointsOptimizeMonthlyPreview: monthlyApi.pointsOptimizeMonthlyPreview,
+		pointsOptimizeMonthlySimulate: monthlyApi.pointsOptimizeMonthlySimulate,
+		pointsOptimizeMonthlyRun: monthlyApi.pointsOptimizeMonthlyRun,
+		optimizeMonthlyOne: monthlyApi.optimizeMonthlyOne,
+		isMonthWhitelisted: monthlyApi.isMonthWhitelisted
 	};
 }
 

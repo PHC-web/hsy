@@ -101,9 +101,38 @@ async function getBizSettings() {
 			pointsOptimizeLoginWeekFactor = Number(f.toFixed(4));
 		}
 	}
+	const pointsOptimizeMonthlyEnabled =
+		raw.pointsOptimizeMonthlyEnabled === true ||
+		raw.pointsOptimizeMonthlyEnabled === '1' ||
+		raw.pointsOptimizeMonthlyEnabled === 1;
+	let pointsOptimizeMonthlyRatePercent = 10;
+	if (raw.pointsOptimizeMonthlyRatePercent != null && raw.pointsOptimizeMonthlyRatePercent !== '') {
+		const r = Number(raw.pointsOptimizeMonthlyRatePercent);
+		if (Number.isFinite(r) && r >= 0 && r <= 100) {
+			pointsOptimizeMonthlyRatePercent = Number(r.toFixed(4));
+		}
+	}
+	let pointsOptimizeMonthlyMinIntervalDays = 10;
+	if (raw.pointsOptimizeMonthlyMinIntervalDays != null && raw.pointsOptimizeMonthlyMinIntervalDays !== '') {
+		const n = Math.floor(Number(raw.pointsOptimizeMonthlyMinIntervalDays));
+		if (Number.isFinite(n) && n >= 0) {
+			pointsOptimizeMonthlyMinIntervalDays = Math.min(365, n);
+		}
+	}
+	let pointsOptimizeMonthlyBindDays = 30;
+	if (raw.pointsOptimizeMonthlyBindDays != null && raw.pointsOptimizeMonthlyBindDays !== '') {
+		const n = Math.floor(Number(raw.pointsOptimizeMonthlyBindDays));
+		if (Number.isFinite(n) && n >= 1) {
+			pointsOptimizeMonthlyBindDays = Math.min(3650, n);
+		}
+	}
 	const settings = {
 		pointsOptimizeLoginEnabled,
 		pointsOptimizeLoginWeekFactor,
+		pointsOptimizeMonthlyEnabled,
+		pointsOptimizeMonthlyRatePercent,
+		pointsOptimizeMonthlyMinIntervalDays,
+		pointsOptimizeMonthlyBindDays,
 		optimizeConfig: raw.optimizeConfig && typeof raw.optimizeConfig === 'object' ? raw.optimizeConfig : {}
 	};
 	bizSettingsCache = settings;
@@ -235,6 +264,12 @@ exports.main = async (event) => {
 			return await pointsOptimizeApi.pointsOptimizeWhitelistAdd(actualData, event);
 		case 'pointsOptimizeWhitelistRemove':
 			return await pointsOptimizeApi.pointsOptimizeWhitelistRemove(actualData, event);
+		case 'pointsOptimizeMonthlyPreview':
+			return await pointsOptimizeApi.pointsOptimizeMonthlyPreview(actualData);
+		case 'pointsOptimizeMonthlySimulate':
+			return await pointsOptimizeApi.pointsOptimizeMonthlySimulate(actualData, event);
+		case 'pointsOptimizeMonthlyRun':
+			return await pointsOptimizeApi.pointsOptimizeMonthlyRun(actualData, event);
 		case 'pointsFlowOptimizeWhitelistList':
 			return await pointsOptimizeApi.pointsFlowOptimizeWhitelistList(actualData);
 		case 'pointsFlowOptimizeWhitelistAdd':

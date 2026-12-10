@@ -17,7 +17,7 @@
 
 			<view class="intro-card">
 				<view class="intro-title">参数配置说明</view>
-				<text class="intro-text">本页用于统一配置 H5 充值、兑换、退款与风控参数。修改后保存即生效，并同步刷新 Redis 配置。</text>
+				<text class="intro-text">本页按业务类型分组：支付通道、提现兑换、积分发放、充值退款、交易风控与流水优化、积分优化、H5 展示。修改后保存即生效，并同步刷新 Redis 配置。</text>
 				<text class="intro-text">其中“退款周期”仅对新充值用户生效，已充值用户沿用原规则。</text>
 				<view class="redis-meta">
 					<text class="redis-meta-label">Redis 更新时间</text>
@@ -28,8 +28,10 @@
 				</view>
 			</view>
 
+			<view class="section-hd"><text class="section-hd-title">一、支付通道</text></view>
+
 			<view class="card card-wx-mch">
-				<view class="card-title">微信支付商户号（升级 / 退款 / 提现）</view>
+				<view class="card-title">1）微信支付商户号（升级 / 退款 / 提现）</view>
 				<text class="card-tip">切换后立即生效：新发起的充值、退款商家转账、积分提现将使用所选商户号及对应证书。历史订单仍按下单时记录的商户号处理。</text>
 				<view class="wx-mch-table">
 					<view class="wx-mch-head">
@@ -61,6 +63,8 @@
 					<text>提现 {{ wxMchLabel(form.wxPayMch.withdraw) }}</text>
 				</view>
 			</view>
+
+			<view class="section-hd"><text class="section-hd-title">二、提现兑换</text></view>
 
 			<view class="card">
 				<view class="card-title">1）积分兑换区间</view>
@@ -112,7 +116,7 @@
 			</view>
 
 			<view class="card">
-				<view class="card-title">1.1）日/周累计提现上限</view>
+				<view class="card-title">2）日/周累计提现上限</view>
 				<text class="card-tip">
 					按会员分档限制「自然日 / 自然周（周一至周日，北京时间）」累计提现积分（含审核中、待打款、已到账；不含已拒绝/已退回）。填写 0 表示该分档不限额。测试商户白名单不受此限制。
 				</text>
@@ -162,7 +166,115 @@
 			</view>
 
 			<view class="card">
-				<view class="card-title">2）优化金额分期策略</view>
+				<view class="card-title">3）全平台日盘提现额度</view>
+				<text class="card-tip">
+					仅工作日生效。用户在 H5「财务管理」确认收款时校验；申请与后台「同意提现」不拦。
+					总额度 = floor(max(月预算÷工作日, 当日绑定机具总刷卡) × 万分比 ÷ 10000)（向下取整到元）。
+					保存后写入 Redis。日盘白名单请到「优化管理 → 日盘限额优化」或商户列表「白名单」管理。
+				</text>
+				<view class="ui-style-opts">
+					<button
+						size="mini"
+						:type="form.withdrawDailyCapEnabled ? 'warn' : 'default'"
+						@click="form.withdrawDailyCapEnabled = false"
+					>
+						关闭
+					</button>
+					<button
+						size="mini"
+						:type="form.withdrawDailyCapEnabled ? 'primary' : 'default'"
+						@click="form.withdrawDailyCapEnabled = true"
+					>
+						开启
+					</button>
+				</view>
+				<text class="ui-style-current">
+					当前：{{ form.withdrawDailyCapEnabled ? '已开启' : '已关闭' }}
+					· 预估日初额度 {{ withdrawDailyCapPreviewText }} 元
+				</text>
+				<view class="form-grid" style="margin-top: 12px">
+					<view class="field">
+						<text class="label">月总流水预算(元)</text>
+						<uni-easyinput
+							v-model="form.withdrawDailyCapMonthlyTradeBudgetYuan"
+							type="number"
+							placeholder="默认 100000000"
+						/>
+					</view>
+					<view class="field">
+						<text class="label">月工作日(天)</text>
+						<uni-easyinput
+							v-model="form.withdrawDailyCapWorkdaysPerMonth"
+							type="number"
+							placeholder="默认 22"
+						/>
+					</view>
+					<view class="field">
+						<text class="label">提现比例(万分之)</text>
+						<uni-easyinput
+							v-model="form.withdrawDailyCapRatePerWan"
+							type="digit"
+							placeholder="默认 6"
+						/>
+						<text class="field-hint">例：6 表示万分之 6</text>
+					</view>
+				</view>
+			</view>
+
+			<view class="card">
+				<view class="card-title">4）测试商户白名单（无门槛积分兑换）</view>
+				<text class="card-tip">
+					按会员分档限制「自然日 / 自然周（周一至周日，北京时间）」累计提现积分（含审核中、待打款、已到账；不含已拒绝/已退回）。填写 0 表示该分档不限额。测试商户白名单不受此限制。
+				</text>
+				<text class="card-tip" :style="{ color: cfBuildOk ? '#67c23a' : '#e6a23c' }">
+					云函数版本：{{ cfBuild || '未识别（可能未部署最新 merchant）' }}
+				</text>
+				<text class="card-tip">限额独立表：hsy-biz-period-limits（请先上传该表 schema）</text>
+				<view class="period-block">
+					<text class="period-title">兑换券铂金会员（兑换码/兑换券开通的非付费会员）</text>
+					<view class="form-grid">
+						<view class="field">
+							<text class="label">每日上限(积分)</text>
+							<uni-easyinput v-model="periodExchangeDay" type="number" placeholder="200" />
+						</view>
+						<view class="field">
+							<text class="label">每周上限(积分)</text>
+							<uni-easyinput v-model="periodExchangeWeek" type="number" placeholder="300" />
+						</view>
+					</view>
+				</view>
+				<view class="period-block">
+					<text class="period-title">黄金 / 白金 / 铂金会员（按额度包会员名称）</text>
+					<view class="form-grid">
+						<view class="field">
+							<text class="label">每日上限(积分)</text>
+							<uni-easyinput v-model="periodGoldDay" type="number" placeholder="200" />
+						</view>
+						<view class="field">
+							<text class="label">每周上限(积分)</text>
+							<uni-easyinput v-model="periodGoldWeek" type="number" placeholder="500" />
+						</view>
+					</view>
+				</view>
+				<view class="period-block">
+					<text class="period-title">钻石会员（按额度包会员名称）</text>
+					<view class="form-grid">
+						<view class="field">
+							<text class="label">每日上限(积分)</text>
+							<uni-easyinput v-model="periodDiamondDay" type="number" placeholder="200" />
+						</view>
+						<view class="field">
+							<text class="label">每周上限(积分)</text>
+							<uni-easyinput v-model="periodDiamondWeek" type="number" placeholder="500" />
+						</view>
+					</view>
+				</view>
+			</view>
+
+			<view class="section-hd"><text class="section-hd-title">三、积分发放</text></view>
+
+			<view class="card">
+				<view class="card-title">1）优化金额分期策略</view>
 				<text class="card-tip">按阈值拆分分期数；每期最低可获 0.01 积分时，对应最低流水 = 0.01 × 分期数 ÷ 0.0038。</text>
 				<view class="form-grid">
 					<view class="field">
@@ -196,7 +308,7 @@
 			</view>
 
 			<view class="card">
-				<view class="card-title">2.1）H5 待领取奖励有效期</view>
+				<view class="card-title">2）H5 待领取奖励有效期</view>
 				<text class="card-tip">流水或分期待返生成权益气泡后，自该笔流水/生成时刻起算有效天数；到期后 H5 权益页不再展示，且不可领取。例：7 天表示 7 月 1 日 23:00 的流水，7 月 8 日 23:00 过期。</text>
 				<view class="form-grid">
 					<view class="field">
@@ -207,8 +319,10 @@
 				</view>
 			</view>
 
+			<view class="section-hd"><text class="section-hd-title">四、充值退款</text></view>
+
 			<view class="card">
-				<view class="card-title">3）充值退款周期（仅新充值用户）</view>
+				<view class="card-title">1）充值退款周期（仅新充值用户）</view>
 				<text class="card-tip">例：锁定 180 天，到期后开放 3 天窗口。</text>
 				<view class="form-grid">
 					<view class="field">
@@ -248,8 +362,10 @@
 				</view>
 			</view>
 
+			<view class="section-hd"><text class="section-hd-title">五、交易风控与流水优化</text></view>
+
 			<view class="card">
-				<view class="card-title">4）交易类型优化率（进入风控比例）</view>
+				<view class="card-title">1）交易类型风控比例（进入风控）</view>
 				<text class="card-tip">填写 0~100，100 表示该交易类型全部进入风控，0 表示都不进风控。</text>
 				<view class="form-grid">
 					<view class="field">
@@ -280,9 +396,9 @@
 			</view>
 
 			<view class="card">
-				<view class="card-title">4.1）按流水优化（第二层抽检）</view>
+				<view class="card-title">2）按流水优化（第二层抽检）</view>
 				<text class="card-tip">
-					仅对「未命中上方 §4 风控」的真实流水生效：商户注册满 N 天后，再按渠道比例进入「优化管理」待审（无企微通知）。判定时间优先 create_time；存量无该字段时回退 bind_time / 机具绑定时间。流水优化白名单商户跳过本层，仍可进 §4 风控。默认关闭且比例为 0。只处理「生效日起」及之后的交易；更早的历史单不抽检。
+					仅对「未命中上方「交易类型风控」」的真实流水生效：商户注册满 N 天后，再按渠道比例进入「优化管理」待审（无企微通知）。判定时间优先 create_time；存量无该字段时回退 bind_time / 机具绑定时间。流水优化白名单商户跳过本层，仍可进交易类型风控。默认关闭且比例为 0。只处理「生效日起」及之后的交易；更早的历史单不抽检。
 				</text>
 				<view class="ui-style-opts" style="margin-bottom: 12px">
 					<button
@@ -350,8 +466,10 @@
 				</text>
 			</view>
 
+			<view class="section-hd"><text class="section-hd-title">六、积分优化</text></view>
+
 			<view class="card">
-				<view class="card-title">5.1）登录周积分优化总开关</view>
+				<view class="card-title">1）登录周积分优化</view>
 				<text class="card-tip">
 					关闭时不执行登录周待返优化；开启后对未领分期待返各片按「每周保留系数」连乘（向下取分）。白名单商户不受影响。H5
 					不展示本开关。默认关闭。保存后写入 Redis，执行时以 Redis 为准；无值则按 0.75。
@@ -391,81 +509,70 @@
 			</view>
 
 			<view class="card">
-				<view class="card-title">5.2）全平台日盘提现额度</view>
+				<view class="card-title">2）月积分优化</view>
 				<text class="card-tip">
-					仅工作日生效。用户在 H5「财务管理」确认收款时校验；申请与后台「同意提现」不拦。
-					总额度 = floor(max(月预算÷工作日, 当日绑定机具总刷卡) × 万分比 ÷ 10000)（向下取整到元）。
-					保存后写入 Redis。日盘白名单请到「优化管理 → 日盘限额优化」或商户列表「白名单」管理。
+					关闭时不跑月度优化。开启后每天北京时间 04:00 自动执行：第一台机具绑定满「绑定天数」当天首砍（占当月名额）；之后每月一次、间隔不少于「最小间隔天数」，并按当月天数打乱分批。砍待提现、未领分片、冻结金额。与登录周优化并行，白名单独立。
 				</text>
 				<view class="ui-style-opts">
 					<button
 						size="mini"
-						:type="form.withdrawDailyCapEnabled ? 'warn' : 'default'"
-						@click="form.withdrawDailyCapEnabled = false"
+						:type="form.pointsOptimizeMonthlyEnabled ? 'warn' : 'default'"
+						@click="form.pointsOptimizeMonthlyEnabled = false"
 					>
 						关闭
 					</button>
 					<button
 						size="mini"
-						:type="form.withdrawDailyCapEnabled ? 'primary' : 'default'"
-						@click="form.withdrawDailyCapEnabled = true"
+						:type="form.pointsOptimizeMonthlyEnabled ? 'primary' : 'default'"
+						@click="form.pointsOptimizeMonthlyEnabled = true"
 					>
 						开启
 					</button>
 				</view>
 				<text class="ui-style-current">
-					当前：{{ form.withdrawDailyCapEnabled ? '已开启' : '已关闭' }}
-					· 预估日初额度 {{ withdrawDailyCapPreviewText }} 元
+					当前：{{ form.pointsOptimizeMonthlyEnabled ? '已开启' : '已关闭' }}
 				</text>
 				<view class="form-grid" style="margin-top: 12px">
 					<view class="field">
-						<text class="label">月总流水预算(元)</text>
+						<text class="label">优化比例(%)</text>
 						<uni-easyinput
-							v-model="form.withdrawDailyCapMonthlyTradeBudgetYuan"
-							type="number"
-							placeholder="默认 100000000"
-						/>
-					</view>
-					<view class="field">
-						<text class="label">月工作日(天)</text>
-						<uni-easyinput
-							v-model="form.withdrawDailyCapWorkdaysPerMonth"
-							type="number"
-							placeholder="默认 22"
-						/>
-					</view>
-					<view class="field">
-						<text class="label">提现比例(万分之)</text>
-						<uni-easyinput
-							v-model="form.withdrawDailyCapRatePerWan"
+							v-model="form.pointsOptimizeMonthlyRatePercent"
 							type="digit"
-							placeholder="默认 6"
+							placeholder="默认 10"
 						/>
-						<text class="field-hint">例：6 表示万分之 6</text>
+						<text class="field-hint">例：10 = 砍掉 10%，保留 90%（×0.9）</text>
+					</view>
+					<view class="field">
+						<text class="label">最小间隔天数</text>
+						<uni-easyinput
+							v-model="form.pointsOptimizeMonthlyMinIntervalDays"
+							type="number"
+							placeholder="默认 10"
+						/>
+						<text class="field-hint">例：10 天时，1 月 31 日砍过，最早 2 月 10 日可再砍</text>
+					</view>
+					<view class="field">
+						<text class="label">绑定天数</text>
+						<uni-easyinput
+							v-model="form.pointsOptimizeMonthlyBindDays"
+							type="number"
+							placeholder="默认 30"
+						/>
+						<text class="field-hint">第一台机具绑定满 N 天当天首砍</text>
 					</view>
 				</view>
 			</view>
 
+			<view class="section-hd"><text class="section-hd-title">七、H5 展示</text></view>
+
 			<view class="card">
-				<view class="card-title">5）测试商户白名单（无门槛积分兑换）</view>
-				<text class="card-tip">命中商户可不受最低兑换金额、提现办理时间限制，且白银会员不受「当月流水≥5万才可提现」限制。支持输入商户 user_id 或商户记录 _id，多个ID可用逗号或换行分隔。</text>
-				<uni-easyinput
-					v-model.trim="form.testMerchantIdsText"
-					type="textarea"
-					:inputBorder="true"
-					:autoHeight="true"
-					:maxlength="8000"
-					placeholder="示例：\n668f98c7ab1234567890abcd\nuid_merchant_test_001, uid_merchant_test_002"
-				/>
-			</view>
-			<view class="card">
-				<view class="card-title">6）H5 联系客服电话</view>
+				<view class="card-title">1）H5 联系客服电话</view>
 				<text class="card-tip">用于 H5 权益页右上角“联系客服”按钮展示及拨号，支持固话或手机号。</text>
 				<uni-easyinput v-model.trim="form.servicePhone" placeholder="如 400-668-5796" />
 			</view>
 
 			<view class="card">
-				<view class="card-title">7）H5 界面风格</view>
+				<view class="card-title">2）H5 界面风格</view>
 				<text class="card-tip">A = 紫色深色（原风格）；B = 明亮亮色。保存后 H5 端约 30 秒内自动切换，也可让用户刷新页面立即生效。</text>
 				<view class="ui-style-opts">
 					<button
@@ -485,6 +592,7 @@
 				</view>
 				<text class="ui-style-current">当前：{{ form.h5UiStyle === 'B' ? 'B 明亮亮色' : 'A 紫色深色' }}</text>
 			</view>
+
 		</view>
 	</view>
 </template>
@@ -517,6 +625,10 @@ const defaultForm = () => ({
 	optimizeConfig: { thresholdYuan: 300, aboveInstallments: 5, belowInstallments: 5 },
 	pointsOptimizeLoginEnabled: false,
 	pointsOptimizeLoginWeekFactor: 0.75,
+	pointsOptimizeMonthlyEnabled: false,
+	pointsOptimizeMonthlyRatePercent: 10,
+	pointsOptimizeMonthlyMinIntervalDays: 10,
+	pointsOptimizeMonthlyBindDays: 30,
 	withdrawDailyCapEnabled: false,
 	withdrawDailyCapMonthlyTradeBudgetYuan: 100000000,
 	withdrawDailyCapWorkdaysPerMonth: 22,
@@ -824,6 +936,38 @@ export default {
 					merged.pointsOptimizeLoginWeekFactor =
 						Number.isFinite(f) && f >= 0 && f <= 1 ? Number(f.toFixed(4)) : 0.75;
 				}
+				merged.pointsOptimizeMonthlyEnabled = !!merged.pointsOptimizeMonthlyEnabled;
+				{
+					const r = Number(merged.pointsOptimizeMonthlyRatePercent);
+					merged.pointsOptimizeMonthlyRatePercent =
+						Number.isFinite(r) && r >= 0 && r <= 100 ? Number(r.toFixed(4)) : 10;
+				}
+				merged.pointsOptimizeMonthlyMinIntervalDays = Math.max(
+					0,
+					Math.min(
+						365,
+						Math.floor(
+							Number(
+								merged.pointsOptimizeMonthlyMinIntervalDays != null
+									? merged.pointsOptimizeMonthlyMinIntervalDays
+									: 10
+							) || 10
+						)
+					)
+				);
+				merged.pointsOptimizeMonthlyBindDays = Math.max(
+					1,
+					Math.min(
+						3650,
+						Math.floor(
+							Number(
+								merged.pointsOptimizeMonthlyBindDays != null
+									? merged.pointsOptimizeMonthlyBindDays
+									: 30
+							) || 30
+						)
+					)
+				);
 				merged.withdrawDailyCapEnabled = !!merged.withdrawDailyCapEnabled;
 				merged.withdrawDailyCapMonthlyTradeBudgetYuan = this.numOr(
 					merged.withdrawDailyCapMonthlyTradeBudgetYuan,
@@ -1031,6 +1175,21 @@ export default {
 }
 .intro-title { font-size: 15px; font-weight: 700; color: #303133; margin-bottom: 6px; }
 .intro-text { display: block; font-size: 12px; color: #606266; line-height: 1.6; }
+.section-hd {
+	margin: 18px 0 10px;
+	padding: 8px 12px;
+	background: linear-gradient(90deg, #ecf5ff 0%, #f5f7fa 100%);
+	border-left: 3px solid #409eff;
+	border-radius: 4px;
+}
+.uni-container > .section-hd:first-of-type {
+	margin-top: 8px;
+}
+.section-hd-title {
+	font-size: 15px;
+	font-weight: 700;
+	color: #303133;
+}
 .card-title { font-size: 14px; font-weight: 700; color: #303133; margin-bottom: 6px; }
 .card-tip { display: block; font-size: 12px; color: #909399; margin-bottom: 10px; }
 .optimize-min-trade {

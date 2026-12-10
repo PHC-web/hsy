@@ -91,7 +91,7 @@
 									<button class="act-btn act-btn--slice" @click="openPointsSlices(item)">优化调整</button>
 									<button
 										class="act-btn"
-										:class="(item.pointsOptWhitelist || item.pointsFlowOptWhitelist || item.withdrawDailyCapWhitelistActive) ? 'act-btn--wl-on' : 'act-btn--wl'"
+										:class="(item.pointsOptWhitelist || item.pointsOptMonthWhitelist || item.pointsFlowOptWhitelist || item.withdrawDailyCapWhitelistActive) ? 'act-btn--wl-on' : 'act-btn--wl'"
 										@click="openOptimizeWhitelist(item)"
 									>
 										白名单
@@ -488,7 +488,15 @@
 							<text class="opt-wl-label">登录周白名单</text>
 							<switch :checked="optWlForm.login" @change="onOptWlLoginChange" />
 						</view>
-						<text class="opt-wl-desc">开启后不受「按登录时间优化」砍分影响（已砍金额不恢复）。</text>
+						<text class="opt-wl-desc">开启后不受「登录周优化」砍分影响（已砍金额不恢复）。</text>
+					</view>
+
+					<view class="opt-wl-card">
+						<view class="opt-wl-row">
+							<text class="opt-wl-label">月度优化白名单</text>
+							<switch :checked="optWlForm.monthly" @change="onOptWlMonthlyChange" />
+						</view>
+						<text class="opt-wl-desc">开启后不受「月积分优化」砍分影响（已砍金额不恢复）。</text>
 					</view>
 
 					<view class="opt-wl-card">
@@ -496,7 +504,7 @@
 							<text class="opt-wl-label">流水优化白名单</text>
 							<switch :checked="optWlForm.flow" @change="onOptWlFlowChange" />
 						</view>
-						<text class="opt-wl-desc">开启后新入账不进入流水优化抽检；仍可能进 §4 风控。不加白不会自动放行已待审单。</text>
+						<text class="opt-wl-desc">开启后新入账不进入流水优化抽检；仍可能进交易类型风控。不加白不会自动放行已待审单。</text>
 					</view>
 
 					<view class="opt-wl-card" :class="{ 'opt-wl-card--on': optWlForm.dailyCap }">
@@ -1907,6 +1915,7 @@ export default {
 				userId: uid,
 				name: String(item.wxUser || '').replace(/\n/g, ' / ') || uid,
 				login: !!item.pointsOptWhitelist,
+				monthly: !!item.pointsOptMonthWhitelist,
 				flow: !!item.pointsFlowOptWhitelist,
 				dailyCap,
 				dailyPermanent: dailyCap ? dailyPermanent : true,
@@ -1914,6 +1923,7 @@ export default {
 				dailyEnd,
 				remark: '',
 				origLogin: !!item.pointsOptWhitelist,
+				origMonthly: !!item.pointsOptMonthWhitelist,
 				origFlow: !!item.pointsFlowOptWhitelist,
 				origDailyCap: dailyCap,
 				origDailyPermanent: dailyCap ? dailyPermanent : true,
@@ -1924,6 +1934,9 @@ export default {
 		},
 		onOptWlLoginChange(e) {
 			this.optWlForm.login = !!(e && e.detail && e.detail.value);
+		},
+		onOptWlMonthlyChange(e) {
+			this.optWlForm.monthly = !!(e && e.detail && e.detail.value);
 		},
 		onOptWlFlowChange(e) {
 			this.optWlForm.flow = !!(e && e.detail && e.detail.value);
@@ -1958,11 +1971,23 @@ export default {
 					const action = f.login ? 'pointsOptimizeWhitelistAdd' : 'pointsOptimizeWhitelistRemove';
 					const res = await this.$request(
 						action,
-						{ merchantUserId: uid, remark: f.login ? remark : undefined },
+						{ merchantUserId: uid, type: 'login', remark: f.login ? remark : undefined },
 						{ functionName: 'points-optimize-admin' }
 					);
 					if (res.code !== 0) {
 						uni.showToast({ title: res.message || '登录周白名单更新失败', icon: 'none' });
+						return;
+					}
+				}
+				if (!!f.monthly !== !!f.origMonthly) {
+					const action = f.monthly ? 'pointsOptimizeWhitelistAdd' : 'pointsOptimizeWhitelistRemove';
+					const res = await this.$request(
+						action,
+						{ merchantUserId: uid, type: 'monthly', remark: f.monthly ? remark : undefined },
+						{ functionName: 'points-optimize-admin' }
+					);
+					if (res.code !== 0) {
+						uni.showToast({ title: res.message || '月度优化白名单更新失败', icon: 'none' });
 						return;
 					}
 				}

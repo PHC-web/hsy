@@ -1015,6 +1015,7 @@ async function listMerchants(data) {
 					agreement_signed_ip: true,
 					agreement_sign_device: true,
 					points_opt_whitelist: true,
+					points_opt_month_whitelist: true,
 					points_flow_opt_whitelist: true,
 					withdraw_daily_cap_whitelist: true,
 					withdraw_daily_cap_whitelist_permanent: true,
@@ -1109,6 +1110,7 @@ async function listMerchants(data) {
 			agreementSignedIp: safeText(item.agreement_signed_ip, 80) || '',
 			agreementSignDevice: safeText(item.agreement_sign_device, 320) || '',
 			pointsOptWhitelist: !!item.points_opt_whitelist,
+			pointsOptMonthWhitelist: !!item.points_opt_month_whitelist,
 			pointsFlowOptWhitelist: !!item.points_flow_opt_whitelist,
 			withdrawDailyCapWhitelist: !!item.withdraw_daily_cap_whitelist,
 			withdrawDailyCapWhitelistPermanent:
@@ -12020,6 +12022,14 @@ const DEFAULT_BIZ_SETTINGS = {
 	pointsOptimizeLoginEnabled: false,
 	/** 登录周优化：每周对未领分片生效额乘以该系数（默认 0.75）；Redis/参数无值时按 0.75 */
 	pointsOptimizeLoginWeekFactor: 0.75,
+	/** 月积分优化总开关：默认关闭；北京时间每天 04:00 自动跑批 */
+	pointsOptimizeMonthlyEnabled: false,
+	/** 月度优化砍额比例（%）：10 表示砍掉 10%、保留 90% */
+	pointsOptimizeMonthlyRatePercent: 10,
+	/** 两次月度优化最小间隔天数（含边界：1/31 后最早 2/10） */
+	pointsOptimizeMonthlyMinIntervalDays: 10,
+	/** 第一台机具绑定满 N 天起参与月度优化（首砍当天强制） */
+	pointsOptimizeMonthlyBindDays: 30,
 	/**
 	 * 全平台日盘提现额度（仅工作日；用户 H5 确认收款时校验）
 	 * 总额度 = floor(max(月预算/工作日, 当日流水) × 万分比 / 10000)
@@ -12064,6 +12074,29 @@ function normalizePointsOptimizeLoginWeekFactor(raw) {
 	if (!Number.isFinite(n)) return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
 	if (n < 0 || n > 1) return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
 	return Number(n.toFixed(4));
+}
+
+function normalizePointsOptimizeMonthlyRatePercent(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyRatePercent;
+	const n = Number(raw);
+	if (!Number.isFinite(n) || n < 0 || n > 100) {
+		return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyRatePercent;
+	}
+	return Number(n.toFixed(4));
+}
+
+function normalizePointsOptimizeMonthlyMinIntervalDays(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyMinIntervalDays;
+	const n = Math.floor(Number(raw));
+	if (!Number.isFinite(n) || n < 0) return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyMinIntervalDays;
+	return Math.min(365, n);
+}
+
+function normalizePointsOptimizeMonthlyBindDays(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyBindDays;
+	const n = Math.floor(Number(raw));
+	if (!Number.isFinite(n) || n < 1) return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyBindDays;
+	return Math.min(3650, n);
 }
 
 /** 流水优化生效日：支持毫秒时间戳或 YYYY-MM-DD（按北京时间 00:00） */
@@ -12301,6 +12334,19 @@ function sanitizeBizSettings(raw = {}) {
 	const pointsOptimizeLoginWeekFactor = normalizePointsOptimizeLoginWeekFactor(
 		raw.pointsOptimizeLoginWeekFactor
 	);
+	const pointsOptimizeMonthlyEnabled =
+		raw.pointsOptimizeMonthlyEnabled === true ||
+		raw.pointsOptimizeMonthlyEnabled === '1' ||
+		raw.pointsOptimizeMonthlyEnabled === 1;
+	const pointsOptimizeMonthlyRatePercent = normalizePointsOptimizeMonthlyRatePercent(
+		raw.pointsOptimizeMonthlyRatePercent
+	);
+	const pointsOptimizeMonthlyMinIntervalDays = normalizePointsOptimizeMonthlyMinIntervalDays(
+		raw.pointsOptimizeMonthlyMinIntervalDays
+	);
+	const pointsOptimizeMonthlyBindDays = normalizePointsOptimizeMonthlyBindDays(
+		raw.pointsOptimizeMonthlyBindDays
+	);
 	const dailyCapNorm = withdrawDailyCapMod.normalizeDailyCapConfig({
 		withdrawDailyCapEnabled: raw.withdrawDailyCapEnabled,
 		withdrawDailyCapMonthlyTradeBudgetYuan:
@@ -12330,6 +12376,10 @@ function sanitizeBizSettings(raw = {}) {
 		optimizeConfig,
 		pointsOptimizeLoginEnabled,
 		pointsOptimizeLoginWeekFactor,
+		pointsOptimizeMonthlyEnabled,
+		pointsOptimizeMonthlyRatePercent,
+		pointsOptimizeMonthlyMinIntervalDays,
+		pointsOptimizeMonthlyBindDays,
 		withdrawDailyCapEnabled: dailyCapNorm.enabled,
 		withdrawDailyCapMonthlyTradeBudgetYuan: dailyCapNorm.monthlyTradeBudgetYuan,
 		withdrawDailyCapWorkdaysPerMonth: dailyCapNorm.workdaysPerMonth,
