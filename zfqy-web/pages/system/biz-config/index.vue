@@ -511,7 +511,7 @@
 			<view class="card">
 				<view class="card-title">2）月积分优化</view>
 				<text class="card-tip">
-					关闭时不跑月度优化。开启后每天北京时间 04:00 自动执行：第一台机具绑定满「绑定天数」当天首砍（占当月名额）；之后每月一次、间隔不少于「最小间隔天数」，并按当月天数打乱分批。砍待提现、未领分片、冻结金额。与登录周优化并行，白名单独立。
+					关闭时不跑月度优化。开启后每天北京时间 04:00 自动执行：第一台机具绑定满「绑定天数」当天首砍（占当月名额）；之后每月一次、间隔不少于「最小间隔天数」，并按当月天数打乱分批。排到当天后，还须最近登录满「未登录天数」才砍（无登录记录视为可砍；未满则本月后续可追赶）。砍待提现、未领分片、冻结金额。与登录周优化并行，白名单独立。
 				</text>
 				<view class="ui-style-opts">
 					<button
@@ -559,6 +559,17 @@
 							placeholder="默认 30"
 						/>
 						<text class="field-hint">第一台机具绑定满 N 天当天首砍</text>
+					</view>
+					<view class="field">
+						<text class="label">未登录天数</text>
+						<uni-easyinput
+							v-model="form.pointsOptimizeMonthlyIdleDays"
+							type="number"
+							placeholder="默认 7"
+						/>
+						<text class="field-hint">
+							排到当天后再筛：最近登录距今满 N 天（含边界，如 12/5 登录→12/12 可砍）才优化；无登录记录可砍；未满不占当月名额，本月内可追赶。
+						</text>
 					</view>
 				</view>
 			</view>
@@ -629,6 +640,7 @@ const defaultForm = () => ({
 	pointsOptimizeMonthlyRatePercent: 10,
 	pointsOptimizeMonthlyMinIntervalDays: 10,
 	pointsOptimizeMonthlyBindDays: 30,
+	pointsOptimizeMonthlyIdleDays: 7,
 	withdrawDailyCapEnabled: false,
 	withdrawDailyCapMonthlyTradeBudgetYuan: 100000000,
 	withdrawDailyCapWorkdaysPerMonth: 22,
@@ -965,6 +977,19 @@ export default {
 									? merged.pointsOptimizeMonthlyBindDays
 									: 30
 							) || 30
+						)
+					)
+				);
+				merged.pointsOptimizeMonthlyIdleDays = Math.max(
+					0,
+					Math.min(
+						3650,
+						Math.floor(
+							Number(
+								merged.pointsOptimizeMonthlyIdleDays != null
+									? merged.pointsOptimizeMonthlyIdleDays
+									: 7
+							) || 7
 						)
 					)
 				);

@@ -1,0 +1,19 @@
+{
+	"name": "merchant-profile-cron",
+	"version": "1.0.0",
+	"description": "每天 17:00（北京时间晚上 5 点）：商户画像汇总分批刷新",
+	"main": "index.js",
+	"dependencies": {},
+	"cloudfunction-config": {
+		"concurrency": 1,
+		"memorySize": 512,
+		"timeout": 7200,
+		"triggers": [
+			{
+				"name": "merchantProfileNightly",
+				"type": "timer",
+				"config": "0 0 17 * * * *"
+			}
+		]
+	}
+}

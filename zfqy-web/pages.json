@@ -548,6 +548,12 @@
 					}
 				},
 				{
+					"path": "profile/index",
+					"style": {
+						"navigationBarTitleText": "商户画像"
+					}
+				},
+				{
 					"path": "list/add",
 					"style": {
 						"navigationBarTitleText": "模拟商户注册"

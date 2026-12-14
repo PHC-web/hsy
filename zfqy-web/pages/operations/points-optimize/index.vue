@@ -179,7 +179,7 @@
 
 				<view v-else-if="loginTab === 'monthly'" class="card">
 					<view class="hint">
-						系统每天 04:00 自动跑批。满绑定天数当天首砍；之后每月打乱分批 + 每月一次 + 最小间隔。可在此预览与模拟。
+						系统每天 04:00 自动跑批。满绑定天数当天首砍；之后每月打乱分批 + 每月一次 + 最小间隔；排到当天后还须满「未登录天数」才砍（近期登录过则本月内可追赶）。可在此预览与模拟。
 					</view>
 					<view class="row">
 						<input v-model.trim="monthlyForm.merchantUserId" class="input" placeholder="搜索：商户编号 / 机具号" />

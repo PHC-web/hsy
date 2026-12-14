@@ -48,6 +48,19 @@ function ceilYuan2Machine(raw) {
 	return Math.ceil(n * 100 - 1e-9) / 100;
 }
 
+function floorYuan2Machine(raw) {
+	const n = Number(raw || 0);
+	if (!Number.isFinite(n) || n <= 0) return 0;
+	const s = n.toString();
+	if (/e-/i.test(s)) return 0;
+	if (/e\+/i.test(s)) return Math.floor(n * 100) / 100;
+	const dot = s.indexOf('.');
+	if (dot < 0) return n;
+	const dec = s.slice(dot + 1);
+	if (dec.length <= 2) return n;
+	return Number(s.slice(0, dot + 3));
+}
+
 /** 低于该金额：不产生首期积分、不累加冻结 */
 function minTradeYuanForInstallments(installments) {
 	return ceilYuan2Machine((0.01 * Math.max(1, Number(installments) || 1)) / 0.0038);
@@ -58,7 +71,7 @@ function minTradeYuanForInstallments(installments) {
  */
 function resolveSubsidyAmountsForTrade(amountYuan, optimizeConfig) {
 	const amt = Number(amountYuan || 0);
-	const cashback = amt > 0 ? Number((amt * 0.0038).toFixed(4)) : 0;
+	const cashback = amt > 0 ? floorYuan2Machine(amt * 0.0038) : 0;
 	const installments = resolveInstallmentsForAmount(amt, optimizeConfig);
 	const minTrade = minTradeYuanForInstallments(installments);
 	const subsidyEligible = amt >= minTrade && cashback > 0;
@@ -72,8 +85,8 @@ function resolveSubsidyAmountsForTrade(amountYuan, optimizeConfig) {
 			minTradeYuan: minTrade
 		};
 	}
-	const releaseAmount = Number((cashback / installments).toFixed(4));
-	const deferredToFrozen = Number(Math.max(0, cashback - releaseAmount).toFixed(4));
+	const releaseAmount = floorYuan2Machine(cashback / installments);
+	const deferredToFrozen = floorYuan2Machine(Math.max(0, cashback - releaseAmount));
 	return {
 		cashback,
 		installments,
@@ -910,7 +923,8 @@ async function getFreezeBillList(data) {
 			const ym = monthNo(ts);
 			const no = String(t.trade_no || '');
 			const amount = Number(t.amount || 0);
-			const cashback = Number((t.cashback != null ? t.cashback : amount * 0.0038).toFixed(4));
+			// 一律按金额重算向下取分，忽略库内历史 toFixed 抬高的 cashback
+			const cashback = amount > 0 ? floorYuan2Machine(amount * 0.0038) : 0;
 			if (cashback > 0) {
 				events.push({
 					eventType: 'freeze',
@@ -1685,7 +1699,7 @@ async function dedupeCardTradesByTradeNo(data = {}, event) {
 					update_time: now
 				});
 				softDeleted += 1;
-				const cb = Number(row.cashback || 0);
+				const cb = floorYuan2Machine(Number(row.amount || 0) * 0.0038) || floorYuan2Machine(row.cashback || 0);
 				if (cb > 0 && row.device_id) {
 					try {
 						const mRes = await machineCollection
@@ -1695,9 +1709,9 @@ async function dedupeCardTradesByTradeNo(data = {}, event) {
 						const machine = mRes.data && mRes.data[0];
 						if (machine) {
 							await machineCollection.doc(machine._id).update({
-								frozen_amount: Number(Math.max(0, Number(machine.frozen_amount || 0) - cb).toFixed(4))
+								frozen_amount: floorYuan2Machine(Math.max(0, Number(machine.frozen_amount || 0) - cb))
 							});
-							cashbackReversed += cb;
+							cashbackReversed = floorYuan2Machine(cashbackReversed + cb);
 							const uid = String(machine.bind_user_id || row.user_id || '').trim();
 							if (uid) {
 								const merRes = await merchantCollection
@@ -1707,7 +1721,7 @@ async function dedupeCardTradesByTradeNo(data = {}, event) {
 								const mer = merRes.data && merRes.data[0];
 								if (mer) {
 									await merchantCollection.doc(mer._id).update({
-										frozen_amount: Number(Math.max(0, Number(mer.frozen_amount || 0) - cb).toFixed(4)),
+										frozen_amount: floorYuan2Machine(Math.max(0, Number(mer.frozen_amount || 0) - cb)),
 										update_time: now
 									});
 								}
@@ -1737,7 +1751,7 @@ async function dedupeCardTradesByTradeNo(data = {}, event) {
 				dryRun,
 				duplicateGroups: groups.length,
 				softDeleted,
-				cashbackReversed: Number(cashbackReversed.toFixed(4)),
+				cashbackReversed: floorYuan2Machine(cashbackReversed),
 				samples: samples.slice(0, 20),
 				hasMore: groups.length >= groupLimit
 			}

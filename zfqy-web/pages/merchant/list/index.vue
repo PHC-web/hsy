@@ -185,8 +185,32 @@
 				<view class="offline-label">备注（可选）</view>
 				<input v-model="editPendingForm.remark" class="offline-input" placeholder="如：人工补差 / 纠错" />
 				<view class="offline-tip">仅修改待提现（账号积分），不改冻结金额、剩余额度、已提现。</view>
+				<view v-if="editPendingSuggest.loading" class="offline-tip">正在计算未删流水理论建议…</view>
+				<view v-else-if="editPendingSuggest.loaded" class="pending-suggest-box">
+					<view class="offline-tip">
+						未删流水 {{ moneyText(editPendingSuggest.liveFlowYuan) }} · 上限 {{ moneyText(editPendingSuggest.liveCapPoints) }}
+						· 已提现 {{ moneyText(editPendingSuggest.withdrawnYuan) }} · 冻结 {{ moneyText(editPendingSuggest.frozenYuan) }}
+						· 本月待解锁 {{ moneyText(editPendingSuggest.monthUnlockYuan) }}
+					</view>
+					<view class="offline-tip">
+						建议待提现 <text class="money">{{ moneyText(editPendingSuggest.suggestedPendingYuan) }}</text>
+						（差额 {{ moneyText(editPendingSuggest.deltaYuan) }}）
+						· 改后约 {{ editPendingSuggest.rateAfterPerWan != null ? editPendingSuggest.rateAfterPerWan : '-' }} 元/万
+					</view>
+					<view v-if="editPendingSuggest.stillOverCap" class="offline-tip warn">
+						已提现+冻结已超过未删流水上限，待提现只能降到 0，预计提现率仍可能 &gt; 38。
+					</view>
+					<button
+						size="mini"
+						type="warn"
+						:loading="editPendingSubmitting"
+						:disabled="!editPendingSuggest.needAdjust"
+						@click="applyPendingSuggest"
+					>一键按理论建议改</button>
+				</view>
 				<view class="offline-actions">
 					<button size="mini" @click="closeEditPending">取消</button>
+					<button size="mini" :loading="editPendingSuggest.loading" @click="loadPendingSuggest">刷新建议</button>
 					<button size="mini" type="primary" :loading="editPendingSubmitting" @click="submitEditPending">保存</button>
 				</view>
 			</view>
@@ -674,6 +698,21 @@ export default {
 				currentText: '',
 				pendingYuan: '',
 				remark: ''
+			},
+			editPendingSuggest: {
+				loading: false,
+				loaded: false,
+				liveFlowYuan: 0,
+				liveCapPoints: 0,
+				withdrawnYuan: 0,
+				frozenYuan: 0,
+				monthUnlockYuan: 0,
+				currentPendingYuan: 0,
+				suggestedPendingYuan: 0,
+				deltaYuan: 0,
+				needAdjust: false,
+				stillOverCap: false,
+				rateAfterPerWan: null
 			},
 			sliceLoading: false,
 			sliceMerchant: {},
@@ -1860,8 +1899,17 @@ export default {
 					{ merchantUserId: uid },
 					{ functionName: 'points-optimize-admin' }
 				);
+				if (res.code === 0) {
+					try {
+						await this.$request(
+							'recalcFrozenAmount',
+							{ merchantUserId: uid },
+							{ functionName: 'merchant' }
+						);
+					} catch (e) {}
+				}
 				uni.showToast({
-					title: res.code === 0 ? '对账成功' : res.message || '对账失败',
+					title: res.code === 0 ? '对账成功，已重算冻结' : res.message || '对账失败',
 					icon: 'none'
 				});
 				await this.loadSliceState(uid);
@@ -2148,6 +2196,23 @@ export default {
 				this.membershipAdjust.saving = false;
 			}
 		},
+		resetPendingSuggest() {
+			this.editPendingSuggest = {
+				loading: false,
+				loaded: false,
+				liveFlowYuan: 0,
+				liveCapPoints: 0,
+				withdrawnYuan: 0,
+				frozenYuan: 0,
+				monthUnlockYuan: 0,
+				currentPendingYuan: 0,
+				suggestedPendingYuan: 0,
+				deltaYuan: 0,
+				needAdjust: false,
+				stillOverCap: false,
+				rateAfterPerWan: null
+			};
+		},
 		openEditPending(item) {
 			if (!item || !(item.userId || item.id)) return;
 			const current = this.parseMoneyText(item.pendingWithdraw);
@@ -2159,10 +2224,91 @@ export default {
 				pendingYuan: Number(current.toFixed(4)).toString(),
 				remark: ''
 			};
+			this.resetPendingSuggest();
 			this.$refs.editPendingPopup && this.$refs.editPendingPopup.open();
+			this.loadPendingSuggest();
 		},
 		closeEditPending() {
 			if (this.$refs.editPendingPopup) this.$refs.editPendingPopup.close();
+			this.resetPendingSuggest();
+		},
+		async loadPendingSuggest() {
+			const userId = String(this.editPendingForm.userId || '').trim();
+			if (!userId) return;
+			this.editPendingSuggest.loading = true;
+			try {
+				const res = await this.$request(
+					'merchantPendingSuggest',
+					{ merchantUserId: userId, merchantId: this.editPendingForm.id },
+					{ functionName: 'merchant' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '建议计算失败', icon: 'none' });
+					return;
+				}
+				const d = res.data || {};
+				this.editPendingSuggest = {
+					loading: false,
+					loaded: true,
+					liveFlowYuan: Number(d.liveFlowYuan || 0),
+					liveCapPoints: Number(d.liveCapPoints || 0),
+					withdrawnYuan: Number(d.withdrawnYuan || 0),
+					frozenYuan: Number(d.frozenYuan || 0),
+					monthUnlockYuan: Number(d.monthUnlockYuan || 0),
+					currentPendingYuan: Number(d.currentPendingYuan || 0),
+					suggestedPendingYuan: Number(d.suggestedPendingYuan || 0),
+					deltaYuan: Number(d.deltaYuan || 0),
+					needAdjust: !!d.needAdjust,
+					stillOverCap: !!d.stillOverCap,
+					rateAfterPerWan: d.rateAfterPerWan
+				};
+				if (d.needAdjust) {
+					this.editPendingForm.pendingYuan = Number(d.suggestedPendingYuan || 0).toFixed(4);
+					if (!this.editPendingForm.remark) {
+						this.editPendingForm.remark = `按未删流水理论矫正待提现 ${Number(d.currentPendingYuan || 0).toFixed(2)}→${Number(d.suggestedPendingYuan || 0).toFixed(2)}`;
+					}
+				}
+			} catch (e) {
+				uni.showToast({ title: e?.message || '建议计算失败', icon: 'none' });
+			} finally {
+				this.editPendingSuggest.loading = false;
+			}
+		},
+		async applyPendingSuggest() {
+			const userId = String(this.editPendingForm.userId || '').trim();
+			if (!userId || !this.editPendingSuggest.needAdjust) return;
+			const suggest = this.editPendingSuggest.suggestedPendingYuan;
+			const ok = await new Promise((resolve) => {
+				uni.showModal({
+					title: '按理论建议修改待提现',
+					content: `将待提现改为 ￥${Number(suggest).toFixed(2)}？\n不改冻结/已提现。改后预计约 ${this.editPendingSuggest.rateAfterPerWan != null ? this.editPendingSuggest.rateAfterPerWan : '-'} 元/万。`,
+					success: (res) => resolve(!!res.confirm)
+				});
+			});
+			if (!ok) return;
+			this.editPendingSubmitting = true;
+			try {
+				const res = await this.$request(
+					'merchantPendingApplySuggest',
+					{
+						userId,
+						merchantId: this.editPendingForm.id,
+						reason: this.editPendingForm.remark || undefined
+					},
+					{ functionName: 'merchant' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '修改失败', icon: 'none' });
+					return;
+				}
+				uni.showToast({ title: res.message || '已按建议修改', icon: 'success' });
+				this.closeEditPending();
+				this.search();
+			} catch (e) {
+				uni.showToast({ title: e?.message || '修改失败', icon: 'none' });
+			} finally {
+				this.editPendingSubmitting = false;
+			}
 		},
 		async submitEditPending() {
 			const userId = String(this.editPendingForm.userId || '').trim();
@@ -2534,6 +2680,16 @@ export default {
 	font-size: 12px;
 	color: #909399;
 	line-height: 1.5;
+}
+.offline-tip.warn {
+	color: #e6a23c;
+}
+.pending-suggest-box {
+	margin-top: 10px;
+	padding: 8px 10px;
+	background: #f8fafc;
+	border: 1px solid #eef2f7;
+	border-radius: 6px;
 }
 
 .offline-input {

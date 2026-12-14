@@ -660,6 +660,18 @@
 		"_id": "merchant_list"
 	},
 	{
+		"menu_id": "merchant_profile",
+		"name": "商户画像",
+		"icon": "",
+		"url": "/pages/merchant/profile/index",
+		"sort": 1615,
+		"parent_id": "merchant_management",
+		"permission": [],
+		"enable": true,
+		"create_date": 1773382941000,
+		"_id": "merchant_profile"
+	},
+	{
 		"menu_id": "merchant_withdraw_list",
 		"name": "提现列表",
 		"icon": "",

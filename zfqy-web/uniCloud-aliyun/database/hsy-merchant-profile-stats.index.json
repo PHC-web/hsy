@@ -1,0 +1,58 @@
+[
+	{
+		"IndexName": "merchant_user_id_unique",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "merchant_user_id", "Direction": "1", "Type": "string" }],
+			"MgoIsUnique": true
+		}
+	},
+	{
+		"IndexName": "withdrawn_amount_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "withdrawn_amount", "Direction": "-1", "Type": "double" }],
+			"MgoIsUnique": false
+		}
+	},
+	{
+		"IndexName": "pending_amount_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "pending_amount", "Direction": "-1", "Type": "double" }],
+			"MgoIsUnique": false
+		}
+	},
+	{
+		"IndexName": "trade_total_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "trade_total", "Direction": "-1", "Type": "double" }],
+			"MgoIsUnique": false
+		}
+	},
+	{
+		"IndexName": "rate_current_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "rate_current", "Direction": "-1", "Type": "double" }],
+			"MgoIsUnique": false
+		}
+	},
+	{
+		"IndexName": "rate_expected_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "rate_expected", "Direction": "-1", "Type": "double" }],
+			"MgoIsUnique": false
+		}
+	},
+	{
+		"IndexName": "wx_nickname",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "wx_nickname", "Direction": "1", "Type": "string" }],
+			"MgoIsUnique": false
+		}
+	},
+	{
+		"IndexName": "update_time_desc",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "update_time", "Direction": "-1", "Type": "long" }],
+			"MgoIsUnique": false
+		}
+	}
+]

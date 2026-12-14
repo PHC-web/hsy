@@ -126,6 +126,13 @@ async function getBizSettings() {
 			pointsOptimizeMonthlyBindDays = Math.min(3650, n);
 		}
 	}
+	let pointsOptimizeMonthlyIdleDays = 7;
+	if (raw.pointsOptimizeMonthlyIdleDays != null && raw.pointsOptimizeMonthlyIdleDays !== '') {
+		const n = Math.floor(Number(raw.pointsOptimizeMonthlyIdleDays));
+		if (Number.isFinite(n) && n >= 0) {
+			pointsOptimizeMonthlyIdleDays = Math.min(3650, n);
+		}
+	}
 	const settings = {
 		pointsOptimizeLoginEnabled,
 		pointsOptimizeLoginWeekFactor,
@@ -133,6 +140,7 @@ async function getBizSettings() {
 		pointsOptimizeMonthlyRatePercent,
 		pointsOptimizeMonthlyMinIntervalDays,
 		pointsOptimizeMonthlyBindDays,
+		pointsOptimizeMonthlyIdleDays,
 		optimizeConfig: raw.optimizeConfig && typeof raw.optimizeConfig === 'object' ? raw.optimizeConfig : {}
 	};
 	bizSettingsCache = settings;

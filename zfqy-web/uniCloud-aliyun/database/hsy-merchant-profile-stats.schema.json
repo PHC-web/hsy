@@ -1,0 +1,28 @@
+{
+	"bsonType": "object",
+	"required": ["merchant_user_id", "update_time"],
+	"permission": { "read": true, "create": true, "update": true, "delete": false },
+	"properties": {
+		"_id": { "description": "主键" },
+		"merchant_doc_id": { "bsonType": "string", "description": "商户 _id" },
+		"merchant_user_id": { "bsonType": "string", "description": "商户编号 user_id" },
+		"wx_avatar": { "bsonType": "string", "description": "头像" },
+		"wx_nickname": { "bsonType": "string", "description": "商户名/昵称" },
+		"device_ids": { "bsonType": "string", "description": "全部绑定机具号，顿号拼接" },
+		"membership_level": { "bsonType": "string", "description": "会员级别文案" },
+		"withdrawn_amount": { "bsonType": "number", "description": "已提现（已到账 amount 合计）", "default": 0 },
+		"pending_amount": { "bsonType": "number", "description": "待提现", "default": 0 },
+		"frozen_amount": { "bsonType": "number", "description": "冻结金额", "default": 0 },
+		"month_unlock_amount": { "bsonType": "number", "description": "本月待解锁", "default": 0 },
+		"trade_total": { "bsonType": "number", "description": "流水总额（正常+风险+优化，未删）", "default": 0 },
+		"rate_current": { "bsonType": "number", "description": "当前提现率 元/万 = 已提现/流水*10000", "default": 0 },
+		"rate_expected": { "bsonType": "number", "description": "预计提现率 元/万", "default": 0 },
+		"login_time": { "bsonType": "timestamp", "description": "最近登录" },
+		"login_avg_interval_days": {
+			"bsonType": "number",
+			"description": "平均两次登录间隔（天）；无登录日历史时用 login_time 距今天数"
+		},
+		"create_time": { "bsonType": "timestamp" },
+		"update_time": { "bsonType": "timestamp" }
+	}
+}

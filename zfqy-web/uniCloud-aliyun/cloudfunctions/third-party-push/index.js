@@ -32,6 +32,20 @@ function safeText(v, maxLen = 300) {
 	return String(v == null ? '' : v).trim().slice(0, maxLen);
 }
 
+/** 金额向下截到分（与商户积分口径一致；禁止 toFixed 四舍五入抬高） */
+function floorYuan2(raw) {
+	const n = Number(raw || 0);
+	if (!Number.isFinite(n) || n <= 0) return 0;
+	const s = n.toString();
+	if (/e-/i.test(s)) return 0;
+	if (/e\+/i.test(s)) return Math.floor(n * 100) / 100;
+	const dot = s.indexOf('.');
+	if (dot < 0) return n;
+	const dec = s.slice(dot + 1);
+	if (dec.length <= 2) return n;
+	return Number(s.slice(0, dot + 3));
+}
+
 function successRes() {
 	return {
 		errorcode: SUCCESS_CODE,
@@ -436,7 +450,7 @@ async function maybeAddXingyiMachineTrade(termphyno, d, receiveTs) {
 	const pchText = mapPaychannelText(d.paychannel);
 	const bizCfg = await getBizConfig();
 	const risk = riskAuditFromPaychannel(d.paychannel, bizCfg.riskRates || DEFAULT_RISK_RATES);
-	const cashbackRaw = amount > 0 ? Number((amount * 0.0038).toFixed(4)) : 0;
+	const cashbackRaw = amount > 0 ? floorYuan2(amount * 0.0038) : 0;
 	const optimize = bizCfg.optimizeConfig || DEFAULT_OPTIMIZE_CONFIG;
 	const thresholdYuan = Math.max(0, Number(optimize.thresholdYuan || 300));
 	const aboveInstallments = Math.max(1, Number(optimize.aboveInstallments || 5));
@@ -447,7 +461,7 @@ async function maybeAddXingyiMachineTrade(termphyno, d, receiveTs) {
 	const minTradeYuan = Math.ceil(((0.01 * installments) / 0.0038) * 100 - 1e-9) / 100;
 	const subsidyEligible = amount > 0 && amount >= minTradeYuan && cashbackRaw > 0;
 	const cashback = subsidyEligible ? cashbackRaw : 0;
-	const releaseAmount = subsidyEligible ? Number((cashback / installments).toFixed(4)) : 0;
+	const releaseAmount = subsidyEligible ? floorYuan2(cashback / installments) : 0;
 	// 冻结改为「首期领取后」才生成，流水入库时不再累加 deferredToFrozen
 	const activated = await tryActivateMachineByTotal(machine, newTotal, createTime);
 

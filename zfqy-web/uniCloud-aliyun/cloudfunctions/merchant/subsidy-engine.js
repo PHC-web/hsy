@@ -89,6 +89,13 @@ function resolveInstallmentCount(amount, releaseRatio, optimizeConfig) {
 	return amt > oc.thresholdYuan ? oc.aboveInstallments : oc.belowInstallments;
 }
 
+/** 单笔流水总积分：金额×0.0038 后向下截到分（禁止 toFixed 四舍五入抬高） */
+function cashbackYuanFromAmount(amount) {
+	const amt = Number(amount || 0);
+	if (!(amt > 0)) return 0;
+	return floorYuan2(amt * CASHBACK_RATE);
+}
+
 /**
  * 首期应返：按当前参数期数计算；库内过小的脏 release_amount（曾按 5 期写入）按参数重算。
  */
@@ -97,14 +104,16 @@ function resolveFirstReleaseYuan(amount, releaseAmount, releaseRatio, optimizeCo
 	const installments = resolveInstallmentCount(amt, releaseRatio, optimizeConfig);
 	const minTrade = minSubsidyTradeYuanForInstallments(installments);
 	if (!(amt >= minTrade)) return 0;
-	const expected = floorYuan2((amt * CASHBACK_RATE) / installments);
+	const total = cashbackYuanFromAmount(amt);
+	const expected = floorYuan2(total / installments);
 	const ra =
 		releaseAmount !== undefined && releaseAmount !== null && releaseAmount !== ''
 			? Number(releaseAmount)
 			: NaN;
 	if (Number.isFinite(ra) && floorYuan2(ra) >= MIN_PACKET_AMOUNT) {
 		if (expected > 0 && ra + 1e-9 < expected * 0.5) return expected;
-		return floorYuan2(ra);
+		// 库内值也不得高于按总积分向下均分的首期
+		return expected > 0 ? Math.min(floorYuan2(ra), expected) : floorYuan2(ra);
 	}
 	return expected;
 }
@@ -164,6 +173,8 @@ function buildEligibleSubsidyTradeWhere(db, merchantUserId) {
 		{ trade_type: _.in(['real', 'virtual']) },
 		{ stats_eligible: _.neq(false) },
 		{ amount: _.gt(0) },
+		// 解绑等会软删流水；不计软删，否则积分明细/对账/冻结会被历史脏数据抬高
+		{ is_deleted: _.neq(true) },
 		_.or([{ subsidy_void: _.neq(true) }, { subsidy_void: _.exists(false) }]),
 		_.or([{ is_risk_trade: _.neq(true) }, { risk_audit_status: 'approved' }]),
 		_.or([{ is_flow_opt_trade: _.neq(true) }, { flow_opt_audit_status: 'approved' }])
@@ -214,7 +225,7 @@ async function sumEligibleRealFlowYuan(db, merchantUserId, start, end) {
 			.group({ _id: null, total: $.sum('$amount') })
 			.end();
 		const total = Number((agg && agg.data && agg.data[0] && agg.data[0].total) || 0);
-		return Number(total.toFixed(2));
+		return floorYuan2(total);
 	} catch (e) {
 		let total = 0;
 		await forEachQueryPage(db, 'hsy-machine-trades', where, { field: { amount: true } }, (rows) => {
@@ -252,7 +263,7 @@ async function sumEligibleReleasePoints(db, merchantUserId, start, end, optimize
 			}
 		}
 	);
-	return Number(total.toFixed(4));
+	return floorYuan2(total);
 }
 
 async function existingDedupKeys(db, merchantUserId, options = {}) {
@@ -356,28 +367,21 @@ function buildDeferredSlicesByMonth(trades, nowTs, sliceFlowYuan = 10000, optimi
 		for (const t of rows) {
 			const amount = Number(t.amount || 0);
 			if (!isSubsidyEligibleTradeAmount(amount, t.release_ratio, optimizeConfig)) continue;
-			const total = Number((amount * CASHBACK_RATE).toFixed(4));
+			const total = cashbackYuanFromAmount(amount);
 			const first = resolveFirstReleaseYuan(amount, t.release_amount, t.release_ratio, optimizeConfig);
-			// 后续4个月“每个月”的应到期积分，而非4个月总和
-			const monthlyDeferred = Number(((total - first) / 4).toFixed(6));
+			// 后续4个月“每个月”的应到期积分；向下取分，保证 first+4*monthly ≤ total
+			const monthlyDeferred = floorYuan2(Math.max(0, total - first) / 4);
+			if (!(monthlyDeferred > 0)) continue;
 			let remainAmt = amount;
-			let distributed = 0;
 			while (remainAmt > 1e-8) {
 				const sliceIdx = Math.floor(monthFlowCursor / sliceFlowYuan);
 				const sliceEnd = (sliceIdx + 1) * sliceFlowYuan;
 				const room = Math.max(0, sliceEnd - monthFlowCursor);
 				const take = Math.min(remainAmt, room > 0 ? room : remainAmt);
-				const part = amount > 0 ? Number((monthlyDeferred * (take / amount)).toFixed(6)) : 0;
-				slices[sliceIdx] = Number(((slices[sliceIdx] || 0) + part).toFixed(6));
-				distributed = Number((distributed + part).toFixed(6));
-				monthFlowCursor = Number((monthFlowCursor + take).toFixed(6));
-				remainAmt = Number((remainAmt - take).toFixed(6));
-			}
-			// 兜底把舍入差补到该笔最后一个片
-			const gap = Number((monthlyDeferred - distributed).toFixed(6));
-			if (Math.abs(gap) > 0.000001) {
-				const lastIdx = Math.max(0, Math.ceil(monthFlowCursor / sliceFlowYuan) - 1);
-				slices[lastIdx] = Number(((slices[lastIdx] || 0) + gap).toFixed(6));
+				const part = amount > 0 ? monthlyDeferred * (take / amount) : 0;
+				slices[sliceIdx] = (slices[sliceIdx] || 0) + part;
+				monthFlowCursor = monthFlowCursor + take;
+				remainAmt = remainAmt - take;
 			}
 		}
 		out[ym] = slices.map((x) => floorYuan2(x));
@@ -643,6 +647,7 @@ module.exports = {
 	ceilYuan2,
 	floorYuan2,
 	roundPacketAmountYuan,
+	cashbackYuanFromAmount,
 	normalizeOptimizeConfig,
 	minSubsidyTradeYuanForInstallments,
 	resolveInstallmentCount,

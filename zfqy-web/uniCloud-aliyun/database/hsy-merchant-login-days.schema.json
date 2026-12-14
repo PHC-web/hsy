@@ -1,0 +1,38 @@
+{
+	"bsonType": "object",
+	"required": ["merchant_user_id", "day_ymd", "create_time"],
+	"permission": { "read": true, "create": true, "update": true, "delete": false },
+	"properties": {
+		"_id": { "description": "主键" },
+		"merchant_user_id": {
+			"bsonType": "string",
+			"description": "商户 user_id",
+			"trim": "both"
+		},
+		"merchant_doc_id": {
+			"bsonType": "string",
+			"description": "商户文档 _id",
+			"trim": "both"
+		},
+		"day_ymd": {
+			"bsonType": "string",
+			"description": "登录自然日 YYYY-MM-DD（北京时间）；同日多次只记一条",
+			"trim": "both"
+		},
+		"first_login_ts": {
+			"bsonType": "timestamp",
+			"description": "该自然日首次登录时间"
+		},
+		"last_login_ts": {
+			"bsonType": "timestamp",
+			"description": "该自然日最近一次登录时间"
+		},
+		"login_count": {
+			"bsonType": "int",
+			"description": "该自然日登录次数",
+			"default": 1
+		},
+		"create_time": { "bsonType": "timestamp" },
+		"update_time": { "bsonType": "timestamp" }
+	}
+}

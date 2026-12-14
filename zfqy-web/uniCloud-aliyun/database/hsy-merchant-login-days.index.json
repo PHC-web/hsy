@@ -1,0 +1,19 @@
+[
+	{
+		"IndexName": "uid_day_unique",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [
+				{ "Name": "merchant_user_id", "Direction": "1", "Type": "string" },
+				{ "Name": "day_ymd", "Direction": "1", "Type": "string" }
+			],
+			"MgoIsUnique": true
+		}
+	},
+	{
+		"IndexName": "day_ymd",
+		"MgoKeySchema": {
+			"MgoIndexKeys": [{ "Name": "day_ymd", "Direction": "-1", "Type": "string" }],
+			"MgoIsUnique": false
+		}
+	}
+]

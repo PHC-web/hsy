@@ -34,6 +34,8 @@ function createMonthlyOptimizeApi(ctx) {
 	const DEFAULT_RATE = 10;
 	const DEFAULT_INTERVAL = 10;
 	const DEFAULT_BIND_DAYS = 30;
+	/** 最近一次登录距今满 N 天（含边界）才月度砍；无 login_time 视为可砍 */
+	const DEFAULT_IDLE_DAYS = 7;
 	const BATCH_PAGE = 20;
 
 	function shanghaiParts(ts = Date.now()) {
@@ -120,8 +122,33 @@ function createMonthlyOptimizeApi(ctx) {
 		let bindDays = Math.floor(Number(biz.pointsOptimizeMonthlyBindDays));
 		if (!Number.isFinite(bindDays) || bindDays < 1) bindDays = DEFAULT_BIND_DAYS;
 		bindDays = Math.min(3650, Math.max(1, bindDays));
+		let idleDays = Math.floor(Number(biz.pointsOptimizeMonthlyIdleDays));
+		if (!Number.isFinite(idleDays) || idleDays < 0) idleDays = DEFAULT_IDLE_DAYS;
+		idleDays = Math.min(3650, Math.max(0, idleDays));
 		const keepFactor = Number((1 - rate / 100).toFixed(6));
-		return { enabled, ratePercent: rate, minIntervalDays: minInterval, bindDays, keepFactor };
+		return {
+			enabled,
+			ratePercent: rate,
+			minIntervalDays: minInterval,
+			bindDays,
+			idleDays,
+			keepFactor
+		};
+	}
+
+	/** 登录闲置自然日：无 login_time 视为一直未登录（可砍）；有则按上海自然日差 */
+	function loginIdleDaysOf(merchant, now = Date.now()) {
+		const loginTs = Number(merchant && merchant.login_time) || 0;
+		if (!(loginTs > 0)) {
+			return { idleDays: Number.POSITIVE_INFINITY, loginYmd: '', hasLogin: false };
+		}
+		const loginYmd = shanghaiParts(loginTs).ymd;
+		const todayYmd = shanghaiParts(now).ymd;
+		return {
+			idleDays: calendarDaysBetweenYmd(loginYmd, todayYmd),
+			loginYmd,
+			hasLogin: true
+		};
 	}
 
 	function isMonthWhitelisted(merchant) {
@@ -189,18 +216,36 @@ function createMonthlyOptimizeApi(ctx) {
 	/**
 	 * 是否应在今天执行（不含开关/白名单，调用方先过滤）。
 	 * 首砍：满绑定天数当天强制；逾期首砍与续砍按当月打乱日 + 追赶到今天。
+	 * 排到今天后还须：最近登录距今 ≥ idleDays（无 login_time 可砍）；未满则本月后续可追赶。
 	 */
 	function shouldCutToday(merchant, cfg, firstBindTs, now = Date.now()) {
 		const dayInfo = shanghaiParts(now);
 		const elapsed = bindDaysElapsed(firstBindTs, now);
+		const loginIdle = loginIdleDaysOf(merchant, now);
 		if (elapsed < cfg.bindDays) {
-			return { ok: false, reason: 'bind_days_not_met', elapsed, dayInfo };
+			return {
+				ok: false,
+				reason: 'bind_days_not_met',
+				elapsed,
+				dayInfo,
+				loginIdleDays: loginIdle.idleDays,
+				loginYmd: loginIdle.loginYmd
+			};
 		}
 		const lastYmd = safeText(merchant.points_opt_month_last_ymd, 16);
 		const count = Math.max(0, Number(merchant.points_opt_month_count || 0) || 0);
 		const lastYm = lastYmd ? lastYmd.slice(0, 7) : '';
 		if (lastYm && lastYm === dayInfo.ym) {
-			return { ok: false, reason: 'already_this_month', elapsed, dayInfo, lastYmd, count };
+			return {
+				ok: false,
+				reason: 'already_this_month',
+				elapsed,
+				dayInfo,
+				lastYmd,
+				count,
+				loginIdleDays: loginIdle.idleDays,
+				loginYmd: loginIdle.loginYmd
+			};
 		}
 		if (lastYmd) {
 			const gap = calendarDaysBetweenYmd(lastYmd, dayInfo.ymd);
@@ -212,47 +257,67 @@ function createMonthlyOptimizeApi(ctx) {
 					dayInfo,
 					lastYmd,
 					count,
-					gap
+					gap,
+					loginIdleDays: loginIdle.idleDays,
+					loginYmd: loginIdle.loginYmd
 				};
 			}
 		}
 		const isFirst = count <= 0 || !lastYmd;
 		const exactFirstDue = isFirst && elapsed === cfg.bindDays;
-		if (exactFirstDue) {
-			return {
-				ok: true,
-				reason: 'first_due_today',
-				elapsed,
-				dayInfo,
-				lastYmd,
-				count,
-				isFirst: true
-			};
-		}
 		const dim = daysInMonth(dayInfo.year, dayInfo.month);
 		const uid = String(merchant.user_id || merchant._id || '');
 		const assigned = assignedDayOfMonth(uid, dayInfo.ym, dim);
-		if (assigned <= dayInfo.day) {
+		let scheduleOk = false;
+		let reason = '';
+		if (exactFirstDue) {
+			scheduleOk = true;
+			reason = 'first_due_today';
+		} else if (assigned <= dayInfo.day) {
+			scheduleOk = true;
+			reason = isFirst ? 'first_backfill_batch' : 'monthly_batch';
+		} else {
 			return {
-				ok: true,
-				reason: isFirst ? 'first_backfill_batch' : 'monthly_batch',
+				ok: false,
+				reason: 'assigned_later',
 				elapsed,
 				dayInfo,
 				lastYmd,
 				count,
 				isFirst,
-				assignedDay: assigned
+				assignedDay: assigned,
+				loginIdleDays: loginIdle.idleDays,
+				loginYmd: loginIdle.loginYmd
+			};
+		}
+		// 已排到今天：再筛「满 N 天未登录」；未满则跳过且不占当月名额，本月后续可追赶
+		const needIdle = Math.max(0, Number(cfg.idleDays) || 0);
+		if (needIdle > 0 && loginIdle.hasLogin && loginIdle.idleDays < needIdle) {
+			return {
+				ok: false,
+				reason: 'login_idle_not_met',
+				elapsed,
+				dayInfo,
+				lastYmd,
+				count,
+				isFirst,
+				assignedDay: assigned,
+				loginIdleDays: loginIdle.idleDays,
+				loginYmd: loginIdle.loginYmd,
+				needIdleDays: needIdle
 			};
 		}
 		return {
-			ok: false,
-			reason: 'assigned_later',
+			ok: scheduleOk,
+			reason,
 			elapsed,
 			dayInfo,
 			lastYmd,
 			count,
 			isFirst,
-			assignedDay: assigned
+			assignedDay: assigned,
+			loginIdleDays: loginIdle.hasLogin ? loginIdle.idleDays : null,
+			loginYmd: loginIdle.loginYmd
 		};
 	}
 
@@ -376,6 +441,10 @@ function createMonthlyOptimizeApi(ctx) {
 		const cutTotal = floor2(beforeTotal - afterTotal);
 
 		if (!gate.ok) {
+			const idleOut =
+				gate.loginIdleDays == null || !Number.isFinite(Number(gate.loginIdleDays))
+					? null
+					: Number(gate.loginIdleDays);
 			return {
 				action: 'skip',
 				skipReason: gate.reason,
@@ -384,6 +453,9 @@ function createMonthlyOptimizeApi(ctx) {
 				assignedDay: gate.assignedDay,
 				lastYmd: gate.lastYmd,
 				count: gate.count,
+				loginIdleDays: idleOut,
+				loginYmd: gate.loginYmd,
+				needIdleDays: gate.needIdleDays,
 				beforeTotal,
 				afterTotal,
 				cutTotal,
@@ -500,6 +572,10 @@ function createMonthlyOptimizeApi(ctx) {
 				firstBindTs,
 				firstBindTime: firstBindTs ? formatTime(firstBindTs) : '',
 				bindDaysElapsed: bindDaysElapsed(firstBindTs),
+				loginIdleDays:
+					r.loginIdleDays == null || !Number.isFinite(Number(r.loginIdleDays))
+						? null
+						: Number(r.loginIdleDays),
 				optCount: Math.max(0, Number(m.points_opt_month_count || 0) || 0),
 				lastOptDate: lastYmd || '',
 				whitelist: isMonthWhitelisted(m),
@@ -543,6 +619,7 @@ function createMonthlyOptimizeApi(ctx) {
 				device_id: true,
 				create_time: true,
 				bind_time: true,
+				login_time: true,
 				account_points: true,
 				withdraw_pending_balance: true,
 				frozen_amount: true,
@@ -597,7 +674,9 @@ function createMonthlyOptimizeApi(ctx) {
 						? '未满绑定天数，无法模拟月度优化'
 						: r.action === 'skip_no_bind'
 							? '无第一台机具绑定时间'
-							: `跳过：${r.skipReason || r.action}`,
+							: r.skipReason === 'login_idle_not_met'
+								? '未满未登录天数（模拟已忽略排期，仍可能因其它条件跳过）'
+								: `跳过：${r.skipReason || r.action}`,
 				data: r
 			};
 		}
@@ -673,6 +752,7 @@ function createMonthlyOptimizeApi(ctx) {
 				user_id: true,
 				wx_nickname: true,
 				bind_time: true,
+				login_time: true,
 				account_points: true,
 				withdraw_pending_balance: true,
 				frozen_amount: true,

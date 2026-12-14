@@ -19,6 +19,20 @@ function round2(n) {
 	return Number(Number(n || 0).toFixed(2));
 }
 
+/** 向下截到分（积分口径；禁止四舍五入抬高） */
+function floorYuan2(raw) {
+	const n = Number(raw || 0);
+	if (!Number.isFinite(n) || n <= 0) return 0;
+	const s = n.toString();
+	if (/e-/i.test(s)) return 0;
+	if (/e\+/i.test(s)) return Math.floor(n * 100) / 100;
+	const dot = s.indexOf('.');
+	if (dot < 0) return n;
+	const dec = s.slice(dot + 1);
+	if (dec.length <= 2) return n;
+	return Number(s.slice(0, dot + 3));
+}
+
 function monthNoFromTs(ts) {
 	return shanghaiYearMonthFromTs(ts);
 }
@@ -40,14 +54,15 @@ function compareYm(a, b) {
 function buildTradeSubsidyInstallments(tradeAmountYuan, sourceYm) {
 	const amount = Math.abs(Number(tradeAmountYuan || 0));
 	if (!(amount > 0)) return [];
-	const total = round4(amount * CASHBACK_RATE);
+	const total = floorYuan2(amount * CASHBACK_RATE);
 	if (!(total > 0)) return [];
-	const per = round2(total / INSTALLMENTS_ABOVE);
+	const per = floorYuan2(total / INSTALLMENTS_ABOVE);
 	const items = [];
 	let sum = 0;
 	for (let i = 0; i < INSTALLMENTS_ABOVE; i += 1) {
-		const amt = i === INSTALLMENTS_ABOVE - 1 ? round2(total - sum) : per;
-		sum = round2(sum + amt);
+		// 最后一期吃剩余，但仍不得超过 total（向下取整后剩余 ≥ 0）
+		const amt = i === INSTALLMENTS_ABOVE - 1 ? floorYuan2(Math.max(0, total - sum)) : per;
+		sum = floorYuan2(sum + amt);
 		items.push({
 			installmentIndex: i + 1,
 			targetYm: addMonthsYm(sourceYm, i),
@@ -60,14 +75,14 @@ function buildTradeSubsidyInstallments(tradeAmountYuan, sourceYm) {
 function scaleInstallments(installments, ratio) {
 	const r = Math.min(1, Math.max(0, Number(ratio || 0)));
 	if (r >= 1 - 1e-8) return installments.map((x) => ({ ...x }));
-	const scaled = installments.map((x) => ({ ...x, amount: round2(Number(x.amount || 0) * r) }));
-	const targetTotal = round2(
+	const scaled = installments.map((x) => ({ ...x, amount: floorYuan2(Number(x.amount || 0) * r) }));
+	const targetTotal = floorYuan2(
 		installments.reduce((s, x) => s + Number(x.amount || 0), 0) * r
 	);
-	let sum = round2(scaled.reduce((s, x) => s + Number(x.amount || 0), 0));
-	const gap = round2(targetTotal - sum);
-	if (Math.abs(gap) >= 0.01 && scaled.length) {
-		scaled[scaled.length - 1].amount = round2(Number(scaled[scaled.length - 1].amount || 0) + gap);
+	let sum = floorYuan2(scaled.reduce((s, x) => s + Number(x.amount || 0), 0));
+	const gap = floorYuan2(targetTotal - sum);
+	if (gap >= 0.01 && scaled.length) {
+		scaled[scaled.length - 1].amount = floorYuan2(Number(scaled[scaled.length - 1].amount || 0) + gap);
 	}
 	return scaled.filter((x) => Number(x.amount || 0) >= 0.01);
 }
@@ -133,13 +148,13 @@ function rawPendingBalance(row) {
 }
 
 async function applyBalanceDeduction(db, merchant, deductAmount, opts = {}) {
-	const amt = round2(Number(deductAmount || 0));
-	const flatFallback = round2(Number(opts.flatFallbackAmount || 0));
+	const amt = floorYuan2(Number(deductAmount || 0));
+	const flatFallback = floorYuan2(Number(opts.flatFallbackAmount || 0));
 	const useFlat = flatFallback > 0;
 	const deduct = useFlat ? flatFallback : amt;
 	if (!(deduct > 0) && !useFlat) return { deducted: 0, newBalance: rawPendingBalance(merchant), flatApplied: false };
 	const cur = rawPendingBalance(merchant);
-	const next = round2(cur - deduct);
+	const next = floorYuan2(Math.max(0, cur - deduct));
 	await db.collection('hsy-merchant-users').doc(merchant._id).update({
 		account_points: next,
 		withdraw_pending_balance: next,
@@ -245,7 +260,7 @@ async function processTradeRefundClawback(db, payload = {}) {
 
 	const baseInstallments = buildTradeSubsidyInstallments(origAmount, sourceYm);
 	const installments = scaleInstallments(baseInstallments, ratio);
-	const flatFallbackAmount = round2(refundAmountAbs * CASHBACK_RATE);
+	const flatFallbackAmount = floorYuan2(refundAmountAbs * CASHBACK_RATE);
 
 	const merchantRes = await db
 		.collection('hsy-merchant-users')
@@ -326,11 +341,11 @@ async function processTradeRefundClawback(db, payload = {}) {
 				update_time: nowTs
 			});
 		result.tasksApplied += 1;
-		result.totalDeducted = round2(Number(applyRes.deducted || 0));
+		result.totalDeducted = floorYuan2(Number(applyRes.deducted || 0));
 		return applyRes;
 	};
 
-	const dueNowTotal = round2(dueNow.reduce((s, x) => s + Number(x.amount || 0), 0));
+	const dueNowTotal = floorYuan2(dueNow.reduce((s, x) => s + Number(x.amount || 0), 0));
 	const curBalBefore = rawPendingBalance(merchant);
 	if (dueNow.length && dueNowTotal > 0 && curBalBefore + 1e-6 < dueNowTotal) {
 		await applyFlatFallbackOnce();
@@ -339,7 +354,7 @@ async function processTradeRefundClawback(db, payload = {}) {
 			const freshRes = await db.collection('hsy-merchant-users').doc(merchant._id).get();
 			merchantFresh = (freshRes.data && freshRes.data[0]) || merchantFresh;
 			const curBal = rawPendingBalance(merchantFresh);
-			const need = round2(Number(item.amount || 0));
+			const need = floorYuan2(Number(item.amount || 0));
 			if (curBal + 1e-6 < need) {
 				await applyFlatFallbackOnce();
 				await cancelAllPendingForRefund('flat_fallback_applied');
@@ -358,7 +373,7 @@ async function processTradeRefundClawback(db, payload = {}) {
 					update_time: nowTs
 				});
 			result.tasksApplied += 1;
-			result.totalDeducted = round2(result.totalDeducted + Number(applyRes.deducted || 0));
+			result.totalDeducted = floorYuan2(result.totalDeducted + Number(applyRes.deducted || 0));
 			return false;
 		};
 
@@ -437,9 +452,9 @@ async function applyDueRefundClawbackTasks(db, opts = {}) {
 			.get();
 		const merchant = mRes.data && mRes.data[0];
 		if (!merchant) continue;
-		const need = round2(Number(row.amount || 0));
+		const need = floorYuan2(Number(row.amount || 0));
 		const curBal = rawPendingBalance(merchant);
-		const flatFallback = round2(Number(row.flat_fallback_amount || 0));
+		const flatFallback = floorYuan2(Number(row.flat_fallback_amount || 0));
 		let applyRes;
 		if (curBal + 1e-6 < need && flatFallback > 0) {
 			applyRes = await applyBalanceDeduction(db, merchant, flatFallback, {
@@ -470,7 +485,7 @@ async function applyDueRefundClawbackTasks(db, opts = {}) {
 			});
 		}
 		applied += 1;
-		deducted = round2(deducted + Number(applyRes.deducted || 0));
+		deducted = floorYuan2(deducted + Number(applyRes.deducted || 0));
 		if (applyRes.flatApplied && row.refund_trade_no) {
 			flatHandledRefunds.add(refundNo);
 			await col

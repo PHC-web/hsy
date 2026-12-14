@@ -742,7 +742,7 @@ function parseRefundPercentInput(raw) {
 	const s = String(raw).trim().replace(/%/g, '');
 	const n = Number(s);
 	if (!Number.isFinite(n)) return NaN;
-	return Number(n.toFixed(4));
+	return floorYuan2(n);
 }
 
 function resolveRefundEntryPolicy(tokenRow) {
@@ -750,7 +750,7 @@ function resolveRefundEntryPolicy(tokenRow) {
 		return { entryType: 'full', refundPercent: null, bypassRefundWindow: false };
 	}
 	const pctRaw = Number(tokenRow.refund_percent);
-	const refundPercent = Number.isFinite(pctRaw) ? Math.min(100, Math.max(1, Number(pctRaw.toFixed(4)))) : 100;
+	const refundPercent = Number.isFinite(pctRaw) ? Math.min(100, Math.max(1, floorYuan2(pctRaw))) : 100;
 	return {
 		entryType: 'proportional',
 		refundPercent,
@@ -1051,11 +1051,11 @@ async function listMerchants(data) {
 			// 冻结：未来月未领待返合计；有分片账本用 effective（含积分优化），否则回退流水理论
 			const frozenYuan = Number(frozenByUid.has(uid) ? frozenByUid.get(uid) : item.frozen_amount || 0) || 0;
 			const unlockYuan = Number(unlockByUid.has(uid) ? unlockByUid.get(uid) : 0) || 0;
-			const curFrozen = Number(Number(item.frozen_amount || 0).toFixed(4));
+			const curFrozen = floorYuan2(item.frozen_amount || 0);
 			if (Math.abs(frozenYuan - curFrozen) > 0.0001 && item._id) {
 				try {
 					await merchantCollection.doc(item._id).update({
-						frozen_amount: Number(frozenYuan.toFixed(4)),
+						frozen_amount: floorYuan2(frozenYuan),
 						update_time: nowTs()
 					});
 				} catch (e) {
@@ -2470,9 +2470,9 @@ function buildMonthlyClaimedSummaryFromPackets(packets) {
 		const row = byClaimYm[claimYm];
 		if (kind === 'release_pool_history') {
 			const key = `${targetYm}|${sourceYm}`;
-			row.deferredByTargetSource[key] = Number(((row.deferredByTargetSource[key] || 0) + amt).toFixed(4));
+			row.deferredByTargetSource[key] = floorYuan2((row.deferredByTargetSource[key] || 0) + amt);
 		} else {
-			row.firstBySource[sourceYm] = Number(((row.firstBySource[sourceYm] || 0) + amt).toFixed(4));
+			row.firstBySource[sourceYm] = floorYuan2((row.firstBySource[sourceYm] || 0) + amt);
 		}
 	}
 	return Object.keys(byClaimYm)
@@ -2483,7 +2483,7 @@ function buildMonthlyClaimedSummaryFromPackets(packets) {
 				.sort((a, b) => String(a).localeCompare(String(b)))
 				.map((sourceYm) => ({
 					sourceYm,
-					points: Number(Number(row.firstBySource[sourceYm] || 0).toFixed(4))
+					points: floorYuan2(row.firstBySource[sourceYm] || 0)
 				}));
 			const deferredItems = Object.keys(row.deferredByTargetSource || {})
 				.sort((a, b) => String(a).localeCompare(String(b)))
@@ -2492,12 +2492,12 @@ function buildMonthlyClaimedSummaryFromPackets(packets) {
 					return {
 						targetYm,
 						sourceYm,
-						points: Number(Number(row.deferredByTargetSource[key] || 0).toFixed(4))
+						points: floorYuan2(row.deferredByTargetSource[key] || 0)
 					};
 				});
-			const firstTotal = Number(firstSourceBreakdown.reduce((s, x) => s + Number(x.points || 0), 0).toFixed(4));
-			const deferredTotal = Number(deferredItems.reduce((s, x) => s + Number(x.points || 0), 0).toFixed(4));
-			const totalPoints = Number((firstTotal + deferredTotal).toFixed(4));
+			const firstTotal = floorYuan2(firstSourceBreakdown.reduce((s, x) => s + Number(x.points || 0), 0));
+			const deferredTotal = floorYuan2(deferredItems.reduce((s, x) => s + Number(x.points || 0), 0));
+			const totalPoints = floorYuan2(firstTotal + deferredTotal);
 			return {
 				ym,
 				totalPoints,
@@ -2674,7 +2674,7 @@ async function merchantPointsMonthlyInsight(data) {
 			const amount = Number(t.amount || 0);
 			if (!(amount > 0)) continue;
 			const tradeYm = subsidyEngine.monthNoFromTs(Number(t.create_time || now));
-			flowByYm[tradeYm] = Number(((flowByYm[tradeYm] || 0) + amount).toFixed(2));
+			flowByYm[tradeYm] = floorYuan2((flowByYm[tradeYm] || 0) + amount);
 		}
 		const sourceSlicesByYm = subsidyEngine.buildDeferredSlicesByMonth(trades, now, 10000, optimizeConfig);
 		const dueSlicesByTargetSource = {};
@@ -2708,9 +2708,7 @@ async function merchantPointsMonthlyInsight(data) {
 					);
 					let pts = 0;
 					for (let i = 0; i < canGrant; i += 1) pts += Number(slices[i] || 0);
-					releasedPointsByTargetSource[targetYm][srcYm] = Number(
-						((releasedPointsByTargetSource[targetYm][srcYm] || 0) + pts).toFixed(4)
-					);
+					releasedPointsByTargetSource[targetYm][srcYm] = floorYuan2((releasedPointsByTargetSource[targetYm][srcYm] || 0) + pts);
 				}
 			});
 		const packetRes = await incomePacketCollection
@@ -2733,13 +2731,13 @@ async function merchantPointsMonthlyInsight(data) {
 		const claimedGenByYm = {};
 		for (const p of packets) {
 			if (String(p.status || '') !== 'claimed') continue;
-			const amt = Number(Number(p.amount || 0).toFixed(4));
+			const amt = floorYuan2(p.amount || 0);
 			if (!(amt >= 0.01)) continue;
 			const claimTs = Number(p.claimed_time || p.update_time || 0);
 			if (!claimTs) continue;
 			const claimYm = subsidyEngine.monthNoFromTs(claimTs);
 			if (!claimYm) continue;
-			claimedGenByYm[claimYm] = Number(((claimedGenByYm[claimYm] || 0) + amt).toFixed(4));
+			claimedGenByYm[claimYm] = floorYuan2((claimedGenByYm[claimYm] || 0) + amt);
 		}
 		const pendingByTargetSource = {};
 		for (const p of packets) {
@@ -2748,8 +2746,8 @@ async function merchantPointsMonthlyInsight(data) {
 			if (!targetYm) continue;
 			if (String(p.status || '') === 'pending') {
 				if (!pendingByTargetSource[targetYm]) pendingByTargetSource[targetYm] = {};
-				pendingByTargetSource[targetYm][sourceYm] = Number(
-					((pendingByTargetSource[targetYm][sourceYm] || 0) + Number(p.amount || 0)).toFixed(4)
+				pendingByTargetSource[targetYm][sourceYm] = floorYuan2(
+					(pendingByTargetSource[targetYm][sourceYm] || 0) + Number(p.amount || 0)
 				);
 			}
 		}
@@ -2785,7 +2783,7 @@ async function merchantPointsMonthlyInsight(data) {
 						eff = Number(row.system_amount != null ? row.system_amount : row.original_amount || 0);
 					}
 				}
-				sliceEffByKey.set(`${targetYm}|${sourceYm}|${idx}`, Number(Number(eff || 0).toFixed(4)));
+				sliceEffByKey.set(`${targetYm}|${sourceYm}|${idx}`, floorYuan2(eff || 0));
 			}
 		} catch (eSlice) {
 			console.error('merchantPointsMonthlyInsight load slices', eSlice);
@@ -2795,7 +2793,7 @@ async function merchantPointsMonthlyInsight(data) {
 			return slices.slice(0, 12).map((x, i) => {
 				const key = `${targetYm}|${sourceYm}|${i}`;
 				if (sliceEffByKey.has(key)) return sliceEffByKey.get(key);
-				return Number(Number(x || 0).toFixed(4));
+				return floorYuan2(x || 0);
 			});
 		};
 		const historyYmSet = new Set([
@@ -2816,16 +2814,16 @@ async function merchantPointsMonthlyInsight(data) {
 					.sort((a, b) => String(a).localeCompare(String(b)))
 					.map((sourceYm) => {
 						const slices = Array.isArray(dueMap[sourceYm]) ? dueMap[sourceYm] : [];
-						const duePoints = Number(slices.reduce((s, x) => s + Number(x || 0), 0).toFixed(4));
+						const duePoints = floorYuan2(slices.reduce((s, x) => s + Number(x || 0), 0));
 						const dueBlocks = slices.length;
 						const releasedBlocks = Number(relMap[sourceYm] || 0);
-						const releasedPoints = Number(Number(relPtsMap[sourceYm] || 0).toFixed(4));
+						const releasedPoints = floorYuan2(relPtsMap[sourceYm] || 0);
 						// 仅已过去月份才允许统计“流失”；当前月和未来月只能是“未到期/待释放”
 						const lostBlocks = monthEnded ? Math.max(0, dueBlocks - releasedBlocks) : 0;
-						const lostPoints = monthEnded ? Number(Math.max(0, duePoints - releasedPoints).toFixed(4)) : 0;
+						const lostPoints = monthEnded ? floorYuan2(Math.max(0, duePoints - releasedPoints)) : 0;
 						return {
 							sourceYm,
-							duePoints: Number(duePoints.toFixed(4)),
+							duePoints: floorYuan2(duePoints),
 							dueBlocks,
 							releasedBlocks,
 							releasedPoints,
@@ -2841,16 +2839,16 @@ async function merchantPointsMonthlyInsight(data) {
 				const lostPointsTotal = sourceBreakdown.reduce((s, x) => s + Number(x.lostPoints || 0), 0);
 				return {
 					ym,
-					flowYuan: Number(flow.toFixed(2)),
-					generatedPoints: Number(Number(claimedGenByYm[ym] || 0).toFixed(4)),
+					flowYuan: floorYuan2(flow),
+					generatedPoints: floorYuan2(claimedGenByYm[ym] || 0),
 					flowTiers: tiers,
 					monthEnded,
-					duePointsTotal: Number(duePointsTotal.toFixed(4)),
+					duePointsTotal: floorYuan2(duePointsTotal),
 					dueBlocksTotal,
-					releasedPointsTotal: Number(releasedPointsTotal.toFixed(4)),
+					releasedPointsTotal: floorYuan2(releasedPointsTotal),
 					releasedBlocksTotal,
 					lostBlocksTotal,
-					lostPoints: Number(lostPointsTotal.toFixed(4)),
+					lostPoints: floorYuan2(lostPointsTotal),
 					sourceBreakdown
 				};
 			});
@@ -2868,20 +2866,20 @@ async function merchantPointsMonthlyInsight(data) {
 					.sort((a, b) => String(a).localeCompare(String(b)))
 					.map((sourceYm) => {
 						const slices = Array.isArray(dueSrc[sourceYm]) ? dueSrc[sourceYm] : [];
-						const duePoints = Number(slices.reduce((s, x) => s + Number(x || 0), 0).toFixed(4));
+						const duePoints = floorYuan2(slices.reduce((s, x) => s + Number(x || 0), 0));
 						return {
 							sourceYm,
 							duePoints,
 							dueBlocks: slices.length,
-							packetPendingPoints: Number(Number(pendingSrc[sourceYm] || 0).toFixed(4))
+							packetPendingPoints: floorYuan2(pendingSrc[sourceYm] || 0)
 						};
 					});
 				const duePointsTotal = sourceBreakdown.reduce((s, x) => s + Number(x.duePoints || 0), 0);
 				const packetPendingPointsTotal = sourceBreakdown.reduce((s, x) => s + Number(x.packetPendingPoints || 0), 0);
 				return {
 					ym,
-					duePointsTotal: Number(duePointsTotal.toFixed(4)),
-					packetPendingPointsTotal: Number(packetPendingPointsTotal.toFixed(4)),
+					duePointsTotal: floorYuan2(duePointsTotal),
+					packetPendingPointsTotal: floorYuan2(packetPendingPointsTotal),
 					sourceBreakdown
 				};
 			});
@@ -2909,18 +2907,18 @@ async function merchantPointsMonthlyInsight(data) {
 				const pendingPoints = Object.values(pendingSrc).reduce((s, x) => s + Number(x || 0), 0);
 				const monthEnded = String(ym).localeCompare(String(curYm)) < 0;
 				const lostSlices = monthEnded ? Math.max(0, dueSlices - releasedSlices) : 0;
-				const lostPoints = monthEnded ? Math.max(0, Number((duePoints - releasedPoints).toFixed(4))) : 0;
+				const lostPoints = monthEnded ? floorYuan2(Math.max(0, duePoints - releasedPoints)) : 0;
 				return {
 					ym,
-					generatedPoints: Number(Number(claimedGenByYm[ym] || 0).toFixed(4)),
-					flowYuan: Number(Number(flowByYm[ym] || 0).toFixed(2)),
+					generatedPoints: floorYuan2(claimedGenByYm[ym] || 0),
+					flowYuan: floorYuan2(flowByYm[ym] || 0),
 					tiers: Math.floor(Number(flowByYm[ym] || 0) / 10000),
 					dueSlices,
 					releasedSlices,
 					lostSlices,
-					releasedPoints: Number(releasedPoints.toFixed(4)),
-					lostPoints: Number(lostPoints.toFixed(4)),
-					pendingPoints: Number(pendingPoints.toFixed(4))
+					releasedPoints: floorYuan2(releasedPoints),
+					lostPoints: floorYuan2(lostPoints),
+					pendingPoints: floorYuan2(pendingPoints)
 				};
 			});
 		const sliceDetails = [];
@@ -2937,28 +2935,26 @@ async function merchantPointsMonthlyInsight(data) {
 						const slices = Array.isArray(dueSrc[sourceYm]) ? dueSrc[sourceYm] : [];
 						const dueSliceCount = slices.length;
 						const preview = resolveSlicePreview(targetYm, sourceYm, slices);
-						const duePoints = Number(
-							slices
-								.reduce((s, x, i) => {
-									const key = `${targetYm}|${sourceYm}|${i}`;
-									const v = sliceEffByKey.has(key) ? sliceEffByKey.get(key) : Number(x || 0);
-									return s + Number(v || 0);
-								}, 0)
-								.toFixed(4)
+						const duePoints = floorYuan2(
+							slices.reduce((s, x, i) => {
+								const key = `${targetYm}|${sourceYm}|${i}`;
+								const v = sliceEffByKey.has(key) ? sliceEffByKey.get(key) : Number(x || 0);
+								return s + Number(v || 0);
+							}, 0)
 						);
 						const releasedSliceCount = Number(relSlotsSrc[sourceYm] || 0);
 						const releasedPoints = Number(relPtsSrc[sourceYm] || 0);
 						const lostSliceCount = monthEnded ? Math.max(0, dueSliceCount - releasedSliceCount) : 0;
-						const lostPoints = monthEnded ? Math.max(0, Number((duePoints - releasedPoints).toFixed(4))) : 0;
+						const lostPoints = monthEnded ? floorYuan2(Math.max(0, duePoints - releasedPoints)) : 0;
 						sliceDetails.push({
 							targetYm,
 							sourceYm,
 							dueSliceCount,
 							duePoints,
 							releasedSliceCount,
-							releasedPoints: Number(releasedPoints.toFixed(4)),
+							releasedPoints: floorYuan2(releasedPoints),
 							lostSliceCount,
-							lostPoints: Number(lostPoints.toFixed(4)),
+							lostPoints: floorYuan2(lostPoints),
 							slicePreview: preview
 						});
 					});
@@ -2968,17 +2964,22 @@ async function merchantPointsMonthlyInsight(data) {
 			.reverse()
 			.map((t, idx) => {
 			const amount = Number(t.amount || 0);
-			const total = Number((amount * 0.0038).toFixed(4));
-			const first = Number(t.release_amount != null ? t.release_amount : total);
-			const deferred = Number((total - first).toFixed(4));
+			const total = subsidyEngine.cashbackYuanFromAmount(amount);
+			const first = subsidyEngine.resolveFirstReleaseYuan(
+				amount,
+				t.release_amount,
+				t.release_ratio,
+				optimizeConfig
+			);
+			const deferred = floorYuan2(Math.max(0, total - first));
 			return {
 				id: `${t._id || 't'}_${idx}`,
 				tradeYm: subsidyEngine.monthNoFromTs(Number(t.create_time || now)),
 				time: formatTime(Number(t.create_time || 0)),
 				amount: Number(amount.toFixed(2)),
 				totalPoints: total,
-				firstPoints: Number(first.toFixed(4)),
-				deferredPerMonth: Number(deferred.toFixed(4))
+				firstPoints: first,
+				deferredPerMonth: deferred
 			};
 		});
 		let upgradeClearLogs = [];
@@ -8673,13 +8674,13 @@ async function withdrawApprove(data) {
 						});
 						await merchantCollection.doc(merchant._id).update({
 							pending_withdraw: Number(Math.max(0, merchantPendingBefore - settleAmt).toFixed(4)),
-							withdrawn: Number((merchantWithdrawnBefore + settleAmt).toFixed(4)),
+							withdrawn: floorYuan2(merchantWithdrawnBefore  + settleAmt),
 							update_time: nowTs()
 						});
 						if (machine) {
 							await machineCollection.doc(machine._id).update({
 								pending_amount: Number(Math.max(0, machinePendingBefore - settleAmt).toFixed(4)),
-								withdrawn_amount: Number((machineWithdrawnBefore + settleAmt).toFixed(4))
+								withdrawn_amount: floorYuan2(machineWithdrawnBefore  + settleAmt)
 							});
 						}
 						return { code: 0, message: '该单已成功打款，已完成状态同步' };
@@ -8774,13 +8775,13 @@ async function withdrawApprove(data) {
 					});
 					await merchantCollection.doc(merchant._id).update({
 						pending_withdraw: Number(Math.max(0, merchantPendingBefore - settleAmt).toFixed(4)),
-						withdrawn: Number((merchantWithdrawnBefore + settleAmt).toFixed(4)),
+						withdrawn: floorYuan2(merchantWithdrawnBefore  + settleAmt),
 						update_time: nowTs()
 					});
 					if (machine) {
 						await machineCollection.doc(machine._id).update({
 							pending_amount: Number(Math.max(0, machinePendingBefore - settleAmt).toFixed(4)),
-							withdrawn_amount: Number((machineWithdrawnBefore + settleAmt).toFixed(4))
+							withdrawn_amount: floorYuan2(machineWithdrawnBefore  + settleAmt)
 						});
 					}
 					return { code: 0, message: '同意提现成功，已完成打款' };
@@ -10356,6 +10357,14 @@ async function markMerchantLastLogin(merchant, options = {}) {
 		});
 		merchant.login_time = now;
 		merchant.points_opt_week_applied = 0;
+		try {
+			const api = getMerchantProfileApi();
+			if (api && typeof api.recordMerchantLoginDay === 'function') {
+				await api.recordMerchantLoginDay(merchant, now);
+			}
+		} catch (e2) {
+			console.error('recordMerchantLoginDay after markMerchantLastLogin', e2);
+		}
 		return true;
 	} catch (e) {
 		console.error('markMerchantLastLogin', e);
@@ -10378,6 +10387,20 @@ async function upsertMerchantByAuth(profile) {
 			// 登录周优化：重置相对锚点进度，已砍待返金额不恢复
 			points_opt_week_applied: 0
 		});
+		try {
+			const api = getMerchantProfileApi();
+			if (api && typeof api.recordMerchantLoginDay === 'function') {
+				await api.recordMerchantLoginDay(
+					Object.assign({}, row, {
+						wx_openid: profile.openid || row.wx_openid || '',
+						login_time: now
+					}),
+					now
+				);
+			}
+		} catch (e2) {
+			console.error('recordMerchantLoginDay after upsertMerchantByAuth', e2);
+		}
 		return { id: row._id, userId: row.user_id || row._id, created: false };
 	}
 
@@ -10415,6 +10438,14 @@ async function upsertMerchantByAuth(profile) {
 		create_time: now
 	};
 	const addRes = await merchantCollection.add(doc);
+	try {
+		const api = getMerchantProfileApi();
+		if (api && typeof api.recordMerchantLoginDay === 'function') {
+			await api.recordMerchantLoginDay(Object.assign({}, doc, { _id: addRes.id }), now);
+		}
+	} catch (e2) {
+		console.error('recordMerchantLoginDay after create merchant', e2);
+	}
 	return { id: addRes.id, userId, created: true };
 }
 
@@ -11078,13 +11109,23 @@ async function h5UnbindMachine(data, event) {
 			unbind_time: now,
 			bind_user_id: '',
 			bind_user_name: '',
-			bind_user_mobile: ''
+			bind_user_mobile: '',
+			// 与全量解绑一致：软删流水后机具累计必须归零，否则刷卡「累计交易」会残留历史
+			total_transaction: 0,
+			pending_amount: 0,
+			frozen_amount: 0
 		});
 		await machineTradeCollection.where({ device_id: deviceId, is_deleted: db.command.neq(true) }).update({
 			is_deleted: true,
 			delete_time: now
 		});
 		await refreshMerchantPrimaryMachine(merchant._id);
+		// 软删流水后必须对账/清理分片，否则列表「冻结金额」仍按旧分片加总
+		try {
+			await reconcileSlicesAndFrozenAfterTradePurge(merchant, 'unbind_machine');
+		} catch (e) {
+			console.error('h5UnbindMachine reconcile slices', e);
+		}
 		await operationLogCollection.add({
 			user_id: merchantUserId,
 			user_name: merchant.wx_nickname || merchant.mobile || 'H5用户',
@@ -12030,6 +12071,8 @@ const DEFAULT_BIZ_SETTINGS = {
 	pointsOptimizeMonthlyMinIntervalDays: 10,
 	/** 第一台机具绑定满 N 天起参与月度优化（首砍当天强制） */
 	pointsOptimizeMonthlyBindDays: 30,
+	/** 月度优化：最近登录距今满 N 天（含边界）才砍；无 login_time 视为可砍；默认 7 */
+	pointsOptimizeMonthlyIdleDays: 7,
 	/**
 	 * 全平台日盘提现额度（仅工作日；用户 H5 确认收款时校验）
 	 * 总额度 = floor(max(月预算/工作日, 当日流水) × 万分比 / 10000)
@@ -12073,7 +12116,7 @@ function normalizePointsOptimizeLoginWeekFactor(raw) {
 	const n = Number(raw);
 	if (!Number.isFinite(n)) return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
 	if (n < 0 || n > 1) return DEFAULT_BIZ_SETTINGS.pointsOptimizeLoginWeekFactor;
-	return Number(n.toFixed(4));
+	return floorYuan2(n);
 }
 
 function normalizePointsOptimizeMonthlyRatePercent(raw) {
@@ -12082,7 +12125,7 @@ function normalizePointsOptimizeMonthlyRatePercent(raw) {
 	if (!Number.isFinite(n) || n < 0 || n > 100) {
 		return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyRatePercent;
 	}
-	return Number(n.toFixed(4));
+	return floorYuan2(n);
 }
 
 function normalizePointsOptimizeMonthlyMinIntervalDays(raw) {
@@ -12096,6 +12139,13 @@ function normalizePointsOptimizeMonthlyBindDays(raw) {
 	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyBindDays;
 	const n = Math.floor(Number(raw));
 	if (!Number.isFinite(n) || n < 1) return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyBindDays;
+	return Math.min(3650, n);
+}
+
+function normalizePointsOptimizeMonthlyIdleDays(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyIdleDays;
+	const n = Math.floor(Number(raw));
+	if (!Number.isFinite(n) || n < 0) return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyIdleDays;
 	return Math.min(3650, n);
 }
 
@@ -12347,6 +12397,9 @@ function sanitizeBizSettings(raw = {}) {
 	const pointsOptimizeMonthlyBindDays = normalizePointsOptimizeMonthlyBindDays(
 		raw.pointsOptimizeMonthlyBindDays
 	);
+	const pointsOptimizeMonthlyIdleDays = normalizePointsOptimizeMonthlyIdleDays(
+		raw.pointsOptimizeMonthlyIdleDays
+	);
 	const dailyCapNorm = withdrawDailyCapMod.normalizeDailyCapConfig({
 		withdrawDailyCapEnabled: raw.withdrawDailyCapEnabled,
 		withdrawDailyCapMonthlyTradeBudgetYuan:
@@ -12380,6 +12433,7 @@ function sanitizeBizSettings(raw = {}) {
 		pointsOptimizeMonthlyRatePercent,
 		pointsOptimizeMonthlyMinIntervalDays,
 		pointsOptimizeMonthlyBindDays,
+		pointsOptimizeMonthlyIdleDays,
 		withdrawDailyCapEnabled: dailyCapNorm.enabled,
 		withdrawDailyCapMonthlyTradeBudgetYuan: dailyCapNorm.monthlyTradeBudgetYuan,
 		withdrawDailyCapWorkdaysPerMonth: dailyCapNorm.workdaysPerMonth,
@@ -12818,7 +12872,7 @@ function effectiveSliceAmountRow(row) {
 		if (row.manual_amount != null && row.manual_amount !== '') eff = Number(row.manual_amount);
 		else eff = Number(row.system_amount != null ? row.system_amount : row.original_amount || 0);
 	}
-	return Number(Number(eff || 0).toFixed(4));
+	return floorYuan2(eff || 0);
 }
 
 /** 升级清零：软删未领分片账本，并按目标月汇总留底 */
@@ -12853,7 +12907,7 @@ async function snapshotAndClearMerchantSliceLedgerOnUpgrade(merchantUserId, now,
 	for (const row of rows || []) {
 		const eff = effectiveSliceAmountRow(row);
 		const targetYm = String(row.target_ym || '').trim();
-		if (targetYm) byTargetYm[targetYm] = Number(((byTargetYm[targetYm] || 0) + eff).toFixed(4));
+		if (targetYm) byTargetYm[targetYm] = floorYuan2((byTargetYm[targetYm] || 0) + eff);
 		totalEffective += eff;
 		slices.push({
 			_id: row._id,
@@ -12864,7 +12918,7 @@ async function snapshotAndClearMerchantSliceLedgerOnUpgrade(merchantUserId, now,
 			packet_id: String(row.packet_id || '')
 		});
 	}
-	totalEffective = Number(totalEffective.toFixed(4));
+	totalEffective = floorYuan2(totalEffective);
 
 	const CHUNK = 25;
 	for (let i = 0; i < slices.length; i += CHUNK) {
@@ -12912,7 +12966,7 @@ async function cancelPendingIncomePacketsOnUpgrade(merchantUserId, now, clearRea
 	const details = [];
 	let totalAmount = 0;
 	for (const p of rows || []) {
-		const amt = Number(Number(p.amount || 0).toFixed(4));
+		const amt = floorYuan2(p.amount || 0);
 		totalAmount += amt;
 		await incomePacketCollection.doc(p._id).update({
 			status: 'expired',
@@ -12931,7 +12985,7 @@ async function cancelPendingIncomePacketsOnUpgrade(merchantUserId, now, clearRea
 			amount: amt
 		});
 	}
-	return { count: details.length, totalAmount: Number(totalAmount.toFixed(4)), details };
+	return { count: details.length, totalAmount: floorYuan2(totalAmount), details };
 }
 
 /**
@@ -12960,7 +13014,7 @@ async function cancelClaimedIncomePacketsOnUpgrade(merchantUserId, now, clearRea
 	const details = [];
 	let totalAmount = 0;
 	for (const p of rows || []) {
-		const amt = Number(Number(p.amount || 0).toFixed(4));
+		const amt = floorYuan2(p.amount || 0);
 		totalAmount += amt;
 		await incomePacketCollection.doc(p._id).update({
 			is_deleted: true,
@@ -12977,7 +13031,7 @@ async function cancelClaimedIncomePacketsOnUpgrade(merchantUserId, now, clearRea
 			amount: amt
 		});
 	}
-	return { count: details.length, totalAmount: Number(totalAmount.toFixed(4)), details };
+	return { count: details.length, totalAmount: floorYuan2(totalAmount), details };
 }
 
 function formatUpgradeClearSliceYmText(byTargetYm) {
@@ -13048,8 +13102,8 @@ function parseRetroactiveUpgradeAt(raw) {
 async function readMerchantUpgradeResidualSnapshot(merchant) {
 	const merchantUserId = String(merchant.user_id || merchant._id || '');
 	const beforeAp = normalizePendingBalance(merchant);
-	const beforeFrozen = Number(Number(merchant.frozen_amount || 0).toFixed(4));
-	const beforePendingWithdraw = Number(Number(merchant.pending_withdraw || 0).toFixed(4));
+	const beforeFrozen = floorYuan2(merchant.frozen_amount || 0);
+	const beforePendingWithdraw = floorYuan2(merchant.pending_withdraw || 0);
 	const _ = db.command;
 	const sliceRows = await subsidyEngine.fetchAllQueryPages(
 		db,
@@ -13074,7 +13128,7 @@ async function readMerchantUpgradeResidualSnapshot(merchant) {
 	for (const row of sliceRows || []) {
 		const eff = effectiveSliceAmountRow(row);
 		const targetYm = String(row.target_ym || '').trim();
-		if (targetYm) byTargetYm[targetYm] = Number(((byTargetYm[targetYm] || 0) + eff).toFixed(4));
+		if (targetYm) byTargetYm[targetYm] = floorYuan2((byTargetYm[targetYm] || 0) + eff);
 		totalEffective += eff;
 		slices.push({
 			_id: row._id,
@@ -13092,7 +13146,7 @@ async function readMerchantUpgradeResidualSnapshot(merchant) {
 	);
 	let packetTotal = 0;
 	const packets = (packetRows || []).map((p) => {
-		const amt = Number(Number(p.amount || 0).toFixed(4));
+		const amt = floorYuan2(p.amount || 0);
 		packetTotal += amt;
 		return {
 			_id: p._id,
@@ -13106,7 +13160,7 @@ async function readMerchantUpgradeResidualSnapshot(merchant) {
 	const machines = (boundMachines || []).map((m) => ({
 		_id: m._id,
 		device_id: m.device_id || '',
-		frozen_amount: Number(Number(m.frozen_amount || 0).toFixed(4))
+		frozen_amount: floorYuan2(m.frozen_amount || 0)
 	}));
 	const machineFrozenTotal = Number(machines.reduce((s, m) => s + m.frozen_amount, 0).toFixed(4));
 	const hasResidual =
@@ -13126,11 +13180,11 @@ async function readMerchantUpgradeResidualSnapshot(merchant) {
 		clearedFrozenAmount: beforeFrozen,
 		clearedPendingWithdraw: beforePendingWithdraw,
 		sliceByTargetYm: byTargetYm,
-		sliceTotal: Number(totalEffective.toFixed(4)),
+		sliceTotal: floorYuan2(totalEffective),
 		sliceCount: slices.length,
 		sliceSample: slices.slice(0, 40),
 		pendingPacketCount: packets.length,
-		pendingPacketTotal: Number(packetTotal.toFixed(4)),
+		pendingPacketTotal: floorYuan2(packetTotal),
 		pendingPacketSample: packets.slice(0, 30),
 		machineFrozenTotal,
 		machines: machines.filter((m) => m.frozen_amount > 0),
@@ -13146,8 +13200,8 @@ async function clearNormalMemberPointsAndFrozenOnUpgrade(merchant, ctx = {}) {
 	if (!merchant || !merchant._id) return { cleared: false, reason: 'no_merchant' };
 	const merchantUserId = String(merchant.user_id || merchant._id || '');
 	const beforeAp = normalizePendingBalance(merchant);
-	const beforeFrozen = Number(Number(merchant.frozen_amount || 0).toFixed(4));
-	const beforePendingWithdraw = Number(Number(merchant.pending_withdraw || 0).toFixed(4));
+	const beforeFrozen = floorYuan2(merchant.frozen_amount || 0);
+	const beforePendingWithdraw = floorYuan2(merchant.pending_withdraw || 0);
 	const now = ctx.now != null ? ctx.now : nowTs();
 	const targetMembershipName = safeText(ctx.targetMembershipName || '', 40) || '会员';
 	const upgradeKind = safeText(ctx.upgradeKind || '', 40);
@@ -13179,7 +13233,7 @@ async function clearNormalMemberPointsAndFrozenOnUpgrade(merchant, ctx = {}) {
 	const boundMachines = await listBoundMachinesByMerchant(merchant);
 	const machineSnapshots = [];
 	for (const m of boundMachines) {
-		const prevFrozen = Number(Number(m.frozen_amount || 0).toFixed(4));
+		const prevFrozen = floorYuan2(m.frozen_amount || 0);
 		if (prevFrozen > 0) {
 			await machineCollection.doc(m._id).update({ frozen_amount: 0 });
 		}
@@ -13894,18 +13948,18 @@ async function h5WithdrawApply(data) {
 		const machinePendingBefore = machine ? Number(machine.pending_amount || 0) : 0;
 		const restoreWithdrawDeduction = async () => {
 			await merchantCollection.doc(merchant._id).update({
-				available_reward: Number(arBase.toFixed(4)),
-				withdraw_quota_balance: Number(arBase.toFixed(4)),
+				available_reward: floorYuan2(arBase),
+				withdraw_quota_balance: floorYuan2(arBase),
 				account_points: floorYuan2(ap),
 				withdraw_pending_balance: floorYuan2(ap),
-				pending_withdraw: Number(pendingWithdrawBefore.toFixed(4)),
-				withdrawn: Number(withdrawnBefore.toFixed(4)),
+				pending_withdraw: floorYuan2(pendingWithdrawBefore),
+				withdrawn: floorYuan2(withdrawnBefore),
 				update_time: nowTs()
 			});
 			if (machine) {
 				await machineCollection.doc(machine._id).update({
-					pending_amount: Number(machinePendingBefore.toFixed(4)),
-					withdrawn_amount: Number(machineWithdrawnBefore.toFixed(4))
+					pending_amount: floorYuan2(machinePendingBefore),
+					withdrawn_amount: floorYuan2(machineWithdrawnBefore)
 				});
 			}
 		};
@@ -13918,12 +13972,12 @@ async function h5WithdrawApply(data) {
 				withdraw_quota_balance: quotaAfterDeduct,
 				account_points: pointsAfterDeduct,
 				withdraw_pending_balance: pointsAfterDeduct,
-				pending_withdraw: Number((pendingWithdrawBefore + payable).toFixed(4)),
+				pending_withdraw: floorYuan2(pendingWithdrawBefore  + payable),
 				update_time: now
 			});
 			if (machine) {
 				await machineCollection.doc(machine._id).update({
-					pending_amount: Number((machinePendingBefore + payable).toFixed(4))
+					pending_amount: floorYuan2(machinePendingBefore  + payable)
 				});
 			}
 			if (needAudit) {
@@ -14093,10 +14147,10 @@ async function h5WithdrawApply(data) {
 			if (machine) {
 				try {
 					await machineCollection.doc(machine._id).update({
-						withdrawn_amount: Number(machineWithdrawnBefore.toFixed(4))
+						withdrawn_amount: floorYuan2(machineWithdrawnBefore)
 					});
 					await machineCollection.doc(machine._id).update({
-						pending_amount: Number(machinePendingBefore.toFixed(4))
+						pending_amount: floorYuan2(machinePendingBefore)
 					});
 				} catch (e3) {
 					console.error('h5WithdrawApply rollback machine withdrawn failed', e3);
@@ -14104,12 +14158,12 @@ async function h5WithdrawApply(data) {
 			}
 			try {
 				await merchantCollection.doc(merchant._id).update({
-					available_reward: Number(arBase.toFixed(4)),
-					withdraw_quota_balance: Number(arBase.toFixed(4)),
+					available_reward: floorYuan2(arBase),
+					withdraw_quota_balance: floorYuan2(arBase),
 					account_points: floorYuan2(ap),
 					withdraw_pending_balance: floorYuan2(ap),
-					pending_withdraw: Number(pendingWithdrawBefore.toFixed(4)),
-					withdrawn: Number(withdrawnBefore.toFixed(4)),
+					pending_withdraw: floorYuan2(pendingWithdrawBefore),
+					withdrawn: floorYuan2(withdrawnBefore),
 					update_time: nowTs()
 				});
 			} catch (e4) {
@@ -17592,11 +17646,8 @@ function computePendingReturnBucketsForTrades(tradeRows, nowTs, optimizeConfig) 
 	const buckets = {};
 	for (const row of tradeRows || []) {
 		const amount = Number(row.amount || 0);
-		const cbRaw = row.cashback;
-		const cb =
-			cbRaw != null && cbRaw !== '' && Number.isFinite(Number(cbRaw))
-				? Number(cbRaw)
-				: Number((amount * 0.0038).toFixed(4));
+		// 一律按金额重算向下取分，忽略库内可能被 toFixed 抬高的 cashback
+		const cb = subsidyEngine.cashbackYuanFromAmount(amount);
 		if (!Number.isFinite(cb) || cb <= 0) continue;
 		const installments = subsidyEngine.resolveInstallmentCount(amount, row.release_ratio, optimizeConfig);
 		if (!subsidyEngine.isSubsidyEligibleTradeAmount(amount, row.release_ratio, optimizeConfig)) continue;
@@ -17610,7 +17661,7 @@ function computePendingReturnBucketsForTrades(tradeRows, nowTs, optimizeConfig) 
 		for (let k = 0; k < nInst; k += 1) {
 			const targetYm = addCalendarMonthsYm(tradeYm, k);
 			if (String(targetYm).localeCompare(curYm) < 0) continue;
-			buckets[targetYm] = Number(((buckets[targetYm] || 0) + r).toFixed(4));
+			buckets[targetYm] = floorYuan2((buckets[targetYm] || 0) + r);
 		}
 	}
 	return { buckets, curYm };
@@ -17640,8 +17691,8 @@ function computeDeferredPendingReturnBuckets(trades, packets, nowTs, optimizeCon
 		const sourceYm = String(p.subsidy_flow_month || '').trim();
 		if (!targetYm || !sourceYm) continue;
 		if (!claimedByTargetSource[targetYm]) claimedByTargetSource[targetYm] = {};
-		claimedByTargetSource[targetYm][sourceYm] = Number(
-			((claimedByTargetSource[targetYm][sourceYm] || 0) + Number(p.amount || 0)).toFixed(4)
+		claimedByTargetSource[targetYm][sourceYm] = floorYuan2(
+			(claimedByTargetSource[targetYm][sourceYm] || 0) + Number(p.amount || 0)
 		);
 	}
 	const buckets = {};
@@ -17656,7 +17707,7 @@ function computeDeferredPendingReturnBuckets(trades, packets, nowTs, optimizeCon
 			const claimedPoints = Number(claimedSrc[sourceYm] || 0);
 			remain += Math.max(0, duePoints - claimedPoints);
 		});
-		const pts = Number(remain.toFixed(4));
+		const pts = floorYuan2(remain);
 		if (pts > 0.0001) buckets[targetYm] = pts;
 	});
 	return { buckets, curYm };
@@ -17954,6 +18005,337 @@ async function batchComputeCurrentMonthUnlockForMerchants(merchantDocs, nowTsVal
 	return unlockByUid;
 }
 
+/**
+ * 未删流水理论下的「应保留待提现」：
+ * 建议待提现 = max(0, 未删可计补贴流水积分上限 − 已提现 − 冻结 − 本月待解锁)
+ * 使 (已提现+待提现+冻结+本月待解锁) 不超过 未删流水×0.0038。
+ */
+async function computePendingSuggestForMerchant(merchant) {
+	const uid = String((merchant && (merchant.user_id || merchant._id)) || '');
+	const docId = String((merchant && merchant._id) || '');
+	if (!uid) return null;
+	const now = nowTs();
+	const _ = db.command;
+	const $ = db.command.aggregate;
+
+	const sumLiveEligibleCashback = async () => {
+		try {
+			const where = subsidyEngine.buildEligibleSubsidyTradeWhere(db, uid);
+			// 按「每笔 floor(金额×0.0038)」累加，不用库内可能被 toFixed 抬高的 cashback 字段
+			const rows = await subsidyEngine.fetchAllQueryPages(db, 'hsy-machine-trades', where, {
+				field: { amount: true }
+			});
+			let flow = 0;
+			let liveCap = 0;
+			for (const t of rows || []) {
+				const amount = Number(t.amount || 0);
+				if (!(amount > 0)) continue;
+				flow = floorYuan2(flow + amount);
+				liveCap = floorYuan2(liveCap + subsidyEngine.cashbackYuanFromAmount(amount));
+			}
+			return {
+				flow,
+				count: (rows || []).length,
+				cashbackSum: liveCap,
+				byRate: liveCap,
+				liveCap
+			};
+		} catch (e) {
+			console.error('computePendingSuggestForMerchant sum', e);
+			return { flow: 0, count: 0, cashbackSum: 0, byRate: 0, liveCap: 0 };
+		}
+	};
+
+	const [live, withdrawnMap, frozenMap, unlockMap] = await Promise.all([
+		sumLiveEligibleCashback(),
+		batchComputeReceivedWithdrawAmountForMerchants([merchant]),
+		batchComputeFutureDeferredFrozenForMerchants([merchant], now),
+		batchComputeCurrentMonthUnlockForMerchants([merchant], now)
+	]);
+	const withdrawn = Number(withdrawnMap.get(uid) || 0);
+	const frozen = Number(frozenMap.get(uid) || 0);
+	const monthUnlock = Number(unlockMap.get(uid) || 0);
+	const currentPending = floorYuan2(normalizePendingBalance(merchant) || 0);
+	const liveCap = floorYuan2(live.liveCap || 0);
+	const reserved = floorYuan2(withdrawn + frozen + monthUnlock);
+	let suggestedPending = floorYuan2(Math.max(0, liveCap - reserved));
+	const afterNumerator = floorYuan2(withdrawn + suggestedPending + frozen + monthUnlock);
+	const stillOverCap = afterNumerator - liveCap > 0.009;
+	const currentNumerator = floorYuan2(withdrawn + currentPending + frozen + monthUnlock);
+	const rateNow =
+		live.flow > 0 ? floorYuan2((currentNumerator / live.flow) * 10000) : null;
+	const rateAfter =
+		live.flow > 0 ? floorYuan2((afterNumerator / live.flow) * 10000) : null;
+
+	return {
+		merchantId: docId,
+		userId: uid,
+		name: safeText(merchant.wx_nickname || merchant.mobile || '', 80),
+		liveFlowYuan: live.flow,
+		liveTradeCount: live.count,
+		liveCapPoints: liveCap,
+		withdrawnYuan: floorYuan2(withdrawn),
+		frozenYuan: floorYuan2(frozen),
+		monthUnlockYuan: floorYuan2(monthUnlock),
+		currentPendingYuan: currentPending,
+		suggestedPendingYuan: suggestedPending,
+		deltaYuan: floorYuan2(currentPending - suggestedPending),
+		needAdjust: Math.abs(currentPending - suggestedPending) >= 0.01,
+		stillOverCap,
+		rateNowPerWan: rateNow,
+		rateAfterPerWan: rateAfter,
+		formula:
+			'建议待提现=max(0, 未删可计补贴积分上限 − 已提现 − 冻结 − 本月待解锁)；不改冻结/已提现。'
+	};
+}
+
+async function merchantPendingSuggest(data = {}) {
+	const key = safeText(data.merchantUserId || data.merchantId || data.userId || data.deviceId, 80);
+	if (!key) return { code: 400, message: '请指定商户' };
+	const merchant = await getMerchantByIdOrUserId(key);
+	if (!merchant) return { code: 404, message: '商户不存在' };
+	const suggest = await computePendingSuggestForMerchant(merchant);
+	return { code: 0, message: 'ok', data: suggest };
+}
+
+/**
+ * 诊断：流水总额 vs 冻结金额是否同源。
+ * 用于排查「画像/列表流水远小于机具累计、但冻结仍很高」——通常是解绑软删流水后分片账本未清。
+ */
+async function merchantFrozenFlowAudit(data = {}) {
+	const key = safeText(data.merchantUserId || data.merchantId || data.userId, 80);
+	if (!key) return { code: 400, message: '请指定商户' };
+	const merchant = await getMerchantByIdOrUserId(key);
+	if (!merchant) return { code: 404, message: '商户不存在' };
+	const uid = String(merchant.user_id || merchant._id || '');
+	const docId = String(merchant._id || '');
+	const uidKeys = [...new Set([uid, docId].filter(Boolean))];
+	const now = nowTs();
+	const curYm = shanghaiYearMonthFromTs(now);
+	const _ = db.command;
+	const $ = db.command.aggregate;
+
+	const sumAmount = async (matchParts) => {
+		try {
+			const agg = await machineTradeCollection
+				.aggregate()
+				.match(_.and(matchParts))
+				.group({ _id: null, total: $.sum('$amount'), cnt: $.sum(1) })
+				.end();
+			const row = (agg.data || [])[0] || {};
+			return {
+				total: Number(Number(row.total || 0).toFixed(2)),
+				count: Number(row.cnt || 0) || 0
+			};
+		} catch (e) {
+			console.error('merchantFrozenFlowAudit sumAmount', e);
+			return { total: 0, count: 0, error: String((e && e.message) || e) };
+		}
+	};
+
+	const baseLive = [
+		{ user_id: uidKeys.length > 1 ? _.in(uidKeys) : uid },
+		{ trade_type: _.in(['real', 'virtual']) },
+		{ amount: _.gt(0) },
+		{ is_deleted: _.neq(true) }
+	];
+	const baseAll = [
+		{ user_id: uidKeys.length > 1 ? _.in(uidKeys) : uid },
+		{ trade_type: _.in(['real', 'virtual']) },
+		{ amount: _.gt(0) }
+	];
+	const eligibleExtra = [
+		{ stats_eligible: _.neq(false) },
+		_.or([{ is_risk_trade: _.neq(true) }, { risk_audit_status: 'approved' }]),
+		_.or([{ is_flow_opt_trade: _.neq(true) }, { flow_opt_audit_status: 'approved' }])
+	];
+
+	const boundMachines = await listBoundMachinesByMerchant(merchant);
+	const deviceIds = boundMachines.map((m) => String(m.device_id || '').trim()).filter(Boolean);
+	const machineTotals = boundMachines.map((m) => ({
+		deviceId: String(m.device_id || ''),
+		totalTransaction: Number(Number(m.total_transaction || 0).toFixed(2)),
+		frozenAmount: Number(Number(m.frozen_amount || 0).toFixed(2)),
+		bindTime: Number(m.bind_time || 0) || 0
+	}));
+	const machineTotalSum = Number(
+		machineTotals.reduce((s, x) => s + Number(x.totalTransaction || 0), 0).toFixed(2)
+	);
+
+	const [
+		liveByUser,
+		deletedByUser,
+		eligibleLive,
+		deviceLive,
+		deviceAll
+	] = await Promise.all([
+		sumAmount(baseLive),
+		sumAmount([...baseAll, { is_deleted: true }]),
+		sumAmount([...baseLive, ...eligibleExtra]),
+		deviceIds.length
+			? sumAmount([
+					{ device_id: _.in(deviceIds) },
+					{ trade_type: _.in(['real', 'virtual']) },
+					{ amount: _.gt(0) },
+					{ is_deleted: _.neq(true) }
+				])
+			: Promise.resolve({ total: 0, count: 0 }),
+		deviceIds.length
+			? sumAmount([
+					{ device_id: _.in(deviceIds) },
+					{ trade_type: _.in(['real', 'virtual']) },
+					{ amount: _.gt(0) }
+				])
+			: Promise.resolve({ total: 0, count: 0 })
+	]);
+
+	const frozenMap = await batchComputeFutureDeferredFrozenForMerchants([merchant], now);
+	const unlockMap = await batchComputeCurrentMonthUnlockForMerchants([merchant], now);
+	const frozenFromLedger = Number(frozenMap.get(uid) || 0);
+	const monthUnlock = Number(unlockMap.get(uid) || 0);
+	const pending = Number(normalizePendingBalance(merchant) || 0);
+
+	let sliceFuture = { total: 0, count: 0 };
+	let sliceCurrent = { total: 0, count: 0 };
+	try {
+		const sliceCol = db.collection('hsy-points-slice-state');
+		const fut = await sliceCol
+			.aggregate()
+			.match(
+				_.and([
+					{ merchant_user_id: uid },
+					{ is_deleted: _.neq(true) },
+					{ is_claimed: _.neq(true) },
+					{ target_ym: _.gt(curYm) }
+				])
+			)
+			.group({ _id: null, total: $.sum('$effective_amount'), cnt: $.sum(1) })
+			.end();
+		const fr = (fut.data || [])[0] || {};
+		sliceFuture = {
+			total: Number(Number(fr.total || 0).toFixed(2)),
+			count: Number(fr.cnt || 0) || 0
+		};
+		const cur = await sliceCol
+			.aggregate()
+			.match(
+				_.and([
+					{ merchant_user_id: uid },
+					{ is_deleted: _.neq(true) },
+					{ is_claimed: _.neq(true) },
+					{ target_ym: curYm }
+				])
+			)
+			.group({ _id: null, total: $.sum('$effective_amount'), cnt: $.sum(1) })
+			.end();
+		const cr = (cur.data || [])[0] || {};
+		sliceCurrent = {
+			total: Number(Number(cr.total || 0).toFixed(2)),
+			count: Number(cr.cnt || 0) || 0
+		};
+	} catch (e) {
+		console.error('merchantFrozenFlowAudit slices', e);
+	}
+
+	// 按当前「未删+可计补贴」流水推演：未来月理论冻结上限（首期全算进分期，粗算）
+	let theoryFutureMax = 0;
+	try {
+		let optimizeConfig = null;
+		try {
+			const biz = await getBizSettings();
+			optimizeConfig = biz.optimizeConfig;
+		} catch (e) {}
+		const tRes = await machineTradeCollection
+			.where(subsidyEngine.buildEligibleSubsidyTradeWhere(db, uid))
+			.field({
+				amount: true,
+				cashback: true,
+				release_amount: true,
+				release_ratio: true,
+				create_time: true,
+				trade_no: true
+			})
+			.limit(20000)
+			.get();
+		const clearedAt = merchantUpgradePointsClearedAt(merchant);
+		let rows = tRes.data || [];
+		if (clearedAt > 0) {
+			rows = rows.filter((r) => Number(r.create_time || 0) >= clearedAt);
+		}
+		const { buckets } = computePendingReturnBucketsForTrades(rows, now, optimizeConfig);
+		theoryFutureMax = sumFutureDeferredFrozenYuanFromBuckets(buckets, curYm);
+	} catch (e) {
+		console.error('merchantFrozenFlowAudit theory', e);
+	}
+
+	const pointsLike = floorYuan2(pending + frozenFromLedger + monthUnlock);
+	const impliedFlow = pointsLike > 0 ? floorYuan2(pointsLike / 0.0038) : 0;
+	const capOnLiveFlow = floorYuan2(Number(liveByUser.total || 0) * 0.0038);
+	const staleSliceRisk =
+		frozenFromLedger > 0 &&
+		liveByUser.total > 0 &&
+		frozenFromLedger > floorYuan2(Number(liveByUser.total || 0) * 0.0038 * 0.85);
+
+	const payload = {
+		merchant: {
+			id: docId,
+			userId: uid,
+			name: safeText(merchant.wx_nickname || merchant.mobile || '', 80),
+			upgradePointsClearedAt: merchantUpgradePointsClearedAt(merchant) || null,
+			pendingBalance: pending,
+			frozenField: floorYuan2(merchant.frozen_amount || 0)
+		},
+		flow: {
+			liveByUserId: liveByUser,
+			softDeletedByUserId: deletedByUser,
+			eligibleLiveByUserId: eligibleLive,
+			liveByBoundDevices: deviceLive,
+			allByBoundDevicesInclDeleted: deviceAll,
+			machineTotalTransactionSum: machineTotalSum,
+			machines: machineTotals
+		},
+		points: {
+			frozenFromSliceLedger: frozenFromLedger,
+			monthUnlockFromSliceLedger: monthUnlock,
+			sliceFutureUnclaimed: sliceFuture,
+			sliceCurrentUnclaimed: sliceCurrent,
+			theoryFutureFrozenFromLiveEligibleTrades: floorYuan2(theoryFutureMax),
+			pendingPlusFrozenPlusUnlock: pointsLike,
+			impliedFlowAt0_0038: impliedFlow,
+			capAt0_0038OnLiveFlow: capOnLiveFlow,
+			expectedRatePerWan: liveByUser.total > 0
+				? floorYuan2((pointsLike / liveByUser.total) * 10000)
+				: null
+		},
+		verdict: {
+			staleSliceRisk,
+			overCap38: floorYuan2(pointsLike - capOnLiveFlow),
+			explain: staleSliceRisk
+				? '冻结显著高于「当前未删流水×0.0038」可支撑上限：分片账本与未删流水不一致（常见于解绑软删流水后未清分片/未对账）。请对该商户执行「对账原始片」后重算冻结。'
+				: '冻结与当前未删流水大致匹配，或冻结为 0。',
+			note: '刷卡记录「累计交易」=机具 total_transaction 滚动值，不是商户未删流水合计；画像流水=user_id 未删 real/virtual 求和。积分边角一律向下取分。'
+		}
+	};
+	try {
+		payload.pendingSuggest = await computePendingSuggestForMerchant(merchant);
+	} catch (e) {
+		payload.pendingSuggest = { error: String((e && e.message) || e) };
+	}
+	try {
+		const fs = require('fs');
+		const outPath = `/tmp/merchant-frozen-audit-${uid.replace(/[^\w.-]+/g, '_')}.json`;
+		fs.writeFileSync(outPath, JSON.stringify({ code: 0, data: payload }, null, 2), 'utf8');
+		payload._wrote = outPath;
+	} catch (e) {
+		payload._wrote = String((e && e.message) || e);
+	}
+	return {
+		code: 0,
+		message: 'ok',
+		data: payload
+	};
+}
+
 async function recalcAndPersistFrozenAmountForMerchantById(merchantIdOrUserId) {
 	const merchant = await getMerchantByIdOrUserId(merchantIdOrUserId);
 	if (!merchant) return { ok: false, reason: 'merchant_not_found' };
@@ -17962,7 +18344,7 @@ async function recalcAndPersistFrozenAmountForMerchantById(merchantIdOrUserId) {
 	const nextFrozen = Number(frozenByUid.get(uid) || 0);
 	const now = nowTs();
 	await merchantCollection.doc(merchant._id).update({
-		frozen_amount: Number(nextFrozen.toFixed(4)),
+		frozen_amount: floorYuan2(nextFrozen),
 		update_time: now
 	});
 	try {
@@ -17970,13 +18352,45 @@ async function recalcAndPersistFrozenAmountForMerchantById(merchantIdOrUserId) {
 		const primary = pickPrimaryBoundMachine(merchant, boundMachines);
 		if (primary && primary._id) {
 			await machineCollection.doc(primary._id).update({
-				frozen_amount: Number(nextFrozen.toFixed(4))
+				frozen_amount: floorYuan2(nextFrozen)
 			});
 		}
 	} catch (e) {
 		console.error('recalc frozen sync machine', e);
 	}
-	return { ok: true, frozenAmount: Number(nextFrozen.toFixed(4)), merchantId: merchant._id, userId: uid };
+	return { ok: true, frozenAmount: floorYuan2(nextFrozen), merchantId: merchant._id, userId: uid };
+}
+
+/** 解绑/清流水后：对账分片并重算冻结，避免「流水已软删、冻结仍留在分片账本」 */
+async function reconcileSlicesAndFrozenAfterTradePurge(merchant, reason = 'trade_purge') {
+	if (!merchant || !merchant._id) return { ok: false };
+	const merchantUserId = String(merchant.user_id || merchant._id || '');
+	let reconcile = null;
+	try {
+		const ret = await uniCloud.callFunction({
+			name: 'points-optimize-admin',
+			data: {
+				action: 'pointsSliceReconcile',
+				data: { merchantUserId, merchantId: merchant._id, reason }
+			}
+		});
+		reconcile = (ret && ret.result) || ret;
+	} catch (e) {
+		console.error('reconcileSlicesAndFrozenAfterTradePurge call', e);
+		// 回退：直接清未领分片，避免继续展示脏冻结
+		try {
+			await snapshotAndClearMerchantSliceLedgerOnUpgrade(
+				merchantUserId,
+				nowTs(),
+				`trade_purge:${safeText(reason, 40)}`
+			);
+			reconcile = { code: 0, message: 'fallback_clear_slices', fallback: true };
+		} catch (e2) {
+			console.error('reconcileSlicesAndFrozenAfterTradePurge fallback clear', e2);
+		}
+	}
+	const frozen = await recalcAndPersistFrozenAmountForMerchantById(merchant._id);
+	return { ok: true, reconcile, frozen };
 }
 
 function deferredSliceClaimKey(targetYm, sourceYm, sliceIndex) {
@@ -18110,7 +18524,7 @@ async function loadEffectivePendingReturnBucketsFromSliceState(merchantUserId, n
 			.end();
 		for (const row of (sumAgg && sumAgg.data) || []) {
 			const ym = String(row._id || '').trim();
-			const pts = Number(Number(row.total || 0).toFixed(4));
+			const pts = floorYuan2(row.total || 0);
 			if (ym && pts > 0.0001) buckets[ym] = pts;
 		}
 	} catch (e) {
@@ -18127,7 +18541,7 @@ function buildPendingReturnPointsPayload(buckets, curYm, opts = {}) {
 		return {
 			month: ym,
 			monthLabel: ymToDisplayLabel(ym),
-			points: Number(Number(pts || 0).toFixed(4))
+			points: floorYuan2(pts || 0)
 		};
 	});
 	let totalUpcoming = 0;
@@ -18142,7 +18556,7 @@ function buildPendingReturnPointsPayload(buckets, curYm, opts = {}) {
 	return {
 		currentMonth: curYm,
 		list,
-		totalUpcoming: Number(totalUpcoming.toFixed(4)),
+		totalUpcoming: floorYuan2(totalUpcoming),
 		futureDeferredFrozenYuan,
 		ruleNote,
 		fromSlice
@@ -19044,6 +19458,13 @@ async function h5Unbind(data, event) {
 			is_deleted: true,
 			delete_time: now
 		});
+		// 全量解绑已把商户 frozen 字段置 0，但仍须清分片账本，否则下次打开列表会按分片回填冻结
+		try {
+			await snapshotAndClearMerchantSliceLedgerOnUpgrade(merchantUserId, now, 'h5_unbind_all');
+			await cancelPendingIncomePacketsOnUpgrade(merchantUserId, now, 'h5_unbind_all');
+		} catch (e) {
+			console.error('h5Unbind clear slices/packets', e);
+		}
 
 		await operationLogCollection.add({
 			user_id: merchant.user_id || merchant._id,
@@ -19153,8 +19574,8 @@ async function runDataCorrectTaskChunk(task, chunkSize = 120) {
 		const uid = String(row.user_id || row._id || '');
 		const nextFrozen = Number((frozenByUid.get(uid) || 0).toFixed(4));
 		const nextWithdrawn = Number((withdrawnByUid.get(uid) || 0).toFixed(4));
-		const curFrozen = Number(Number(row.frozen_amount || 0).toFixed(4));
-		const curWithdrawn = Number(Number(row.withdrawn || 0).toFixed(4));
+		const curFrozen = floorYuan2(row.frozen_amount || 0);
+		const curWithdrawn = floorYuan2(row.withdrawn || 0);
 		const patch = {};
 		if (Math.abs(nextFrozen - curFrozen) > 0.0001) {
 			patch.frozen_amount = nextFrozen;
@@ -19183,8 +19604,8 @@ async function runDataCorrectTaskChunk(task, chunkSize = 120) {
 			normalizedMembershipName = hasH5SilverMemberIdentity(row) ? (normalizedMembershipName || '白银会员') : '普通会员';
 			normalizedOpenedAt = 0;
 		}
-		if (Math.abs(Number(row.available_reward || 0) - normalizedRemain) > 0.0001) patch.available_reward = Number(normalizedRemain.toFixed(4));
-		if (Math.abs(Number(row.withdraw_quota_balance || 0) - normalizedRemain) > 0.0001) patch.withdraw_quota_balance = Number(normalizedRemain.toFixed(4));
+		if (Math.abs(Number(row.available_reward || 0) - normalizedRemain) > 0.0001) patch.available_reward = floorYuan2(normalizedRemain);
+		if (Math.abs(Number(row.withdraw_quota_balance || 0) - normalizedRemain) > 0.0001) patch.withdraw_quota_balance = floorYuan2(normalizedRemain);
 		if (Math.abs(Number(rawPendingBalance(row) || 0) - normalizedPending) > 0.0001) {
 			patch.account_points = normalizedPending;
 			patch.withdraw_pending_balance = normalizedPending;
@@ -19361,8 +19782,8 @@ async function adminSilverMemberGiftBackfill(data = {}) {
 			}
 			if (!dryRun) {
 				await merchantCollection.doc(row._id).update({
-					available_reward: Number(nextQuota.toFixed(4)),
-					withdraw_quota_balance: Number(nextQuota.toFixed(4)),
+					available_reward: floorYuan2(nextQuota),
+					withdraw_quota_balance: floorYuan2(nextQuota),
 					account_points: floorYuan2(nextPending),
 					withdraw_pending_balance: floorYuan2(nextPending),
 					update_time: now
@@ -19777,7 +20198,7 @@ async function adminRestorePendingFromClaimedPackets(data = {}, event = {}) {
 			return { code: 500, message: '统计已领取红包失败' };
 		}
 
-		sumClaimed = Number(sumClaimed.toFixed(4));
+		sumClaimed = floorYuan2(sumClaimed);
 		const curPw = Number(merchant.pending_withdraw || 0);
 		const curRaw = Number(rawPendingBalance(merchant) || 0);
 		const curAp = Number(merchant.account_points || 0);
@@ -19896,14 +20317,19 @@ async function sumFirstReleasePointsForMerchantMonth(merchant, flowMonth) {
 			for (const t of rows) {
 				const amount = Number(t.amount || 0);
 				if (!(amount > 0)) continue;
-				const total = Number((amount * 0.0038).toFixed(4));
-				const firstRelease = Number(t.release_amount != null ? t.release_amount : total);
+				const total = subsidyEngine.cashbackYuanFromAmount(amount);
+				const firstRelease = subsidyEngine.resolveFirstReleaseYuan(
+					amount,
+					t.release_amount,
+					t.release_ratio,
+					null
+				);
 				if (!(firstRelease > 0)) continue;
-				sum += Number(Number(firstRelease).toFixed(4));
+				sum = floorYuan2(sum + Math.min(firstRelease, total));
 			}
 		}
 	);
-	return Number(sum.toFixed(4));
+	return floorYuan2(sum);
 }
 
 /**
@@ -19955,7 +20381,7 @@ async function adminSilverFlowMonthFirstReleaseCreditPending(data = {}, event = 
 				return { status: 'skip', reason: 'no_change', userId: row.user_id || '', S, prevApplied, delta };
 			}
 			const curRaw = Number(rawPendingBalance(row) || 0);
-			const nextRaw = Math.max(0, Number((curRaw + delta).toFixed(4)));
+			const nextRaw = Math.max(0, floorYuan2(curRaw  + delta));
 			if (!dryRun) {
 				credObj[flowMonth] = S;
 				await merchantCollection.doc(row._id).update({
@@ -20255,8 +20681,8 @@ async function adminSilverMembersQuotaZeroBackfill(data = {}, event = {}) {
 			}
 			if (!dryRun) {
 				await merchantCollection.doc(row._id).update({
-					available_reward: Number(grantYuan.toFixed(4)),
-					withdraw_quota_balance: Number(grantYuan.toFixed(4)),
+					available_reward: floorYuan2(grantYuan),
+					withdraw_quota_balance: floorYuan2(grantYuan),
 					update_time: now
 				});
 				await operationLogCollection.add({
@@ -20421,8 +20847,8 @@ async function adminSilverMembersQuotaRecalcByWithdrawn(data = {}, event = {}) {
 			}
 			if (!dryRun) {
 				await merchantCollection.doc(row._id).update({
-					available_reward: Number(nextQuota.toFixed(4)),
-					withdraw_quota_balance: Number(nextQuota.toFixed(4)),
+					available_reward: floorYuan2(nextQuota),
+					withdraw_quota_balance: floorYuan2(nextQuota),
 					update_time: now
 				});
 				await operationLogCollection.add({
@@ -20541,8 +20967,8 @@ async function adminSilverExchangeMerchantsQuotaFloor(data = {}, event = {}) {
 			if (nextQuota <= prevQuota + 1e-6) continue;
 			if (!dryRun) {
 				await merchantCollection.doc(row._id).update({
-					available_reward: Number(nextQuota.toFixed(4)),
-					withdraw_quota_balance: Number(nextQuota.toFixed(4)),
+					available_reward: floorYuan2(nextQuota),
+					withdraw_quota_balance: floorYuan2(nextQuota),
 					update_time: now
 				});
 				await operationLogCollection.add({
@@ -21999,8 +22425,8 @@ async function h5ExchangeCouponRedeem(data) {
 			silver_member_end_at: endAt,
 			exchange_code_claimed: true,
 			membership_name: '白银会员',
-			available_reward: Number(nextQuota.toFixed(4)),
-			withdraw_quota_balance: Number(nextQuota.toFixed(4)),
+			available_reward: floorYuan2(nextQuota),
+			withdraw_quota_balance: floorYuan2(nextQuota),
 			update_time: now
 		});
 		const logContent = isSilverQuotaReset
@@ -23210,6 +23636,32 @@ async function withdrawDailyCapWhitelistRemove(data = {}, event = {}) {
 	}
 }
 
+let _merchantProfileApi = null;
+function getMerchantProfileApi() {
+	if (_merchantProfileApi) return _merchantProfileApi;
+	const { createMerchantProfileApi } = require('./merchant-profile.js');
+	_merchantProfileApi = createMerchantProfileApi({
+		db,
+		_: db.command,
+		merchantCollection,
+		machineCollection,
+		machineTradeCollection,
+		withdrawCollection,
+		safeText,
+		nowTs,
+		formatTime,
+		floorYuan2: (n) => subsidyEngine.floorYuan2(n),
+		normalizePendingBalance,
+		resolveMerchantMembershipForAdmin,
+		batchComputeReceivedWithdrawAmountForMerchants,
+		batchComputeFutureDeferredFrozenForMerchants,
+		batchComputeCurrentMonthUnlockForMerchants,
+		getBizSettings,
+		getMerchantByIdOrUserId
+	});
+	return _merchantProfileApi;
+}
+
 exports.main = async (event, context) => {
 	const { action, data, params } = event;
 	const actualData = data || params;
@@ -23217,6 +23669,12 @@ exports.main = async (event, context) => {
 	switch (action) {
 		case 'list':
 			return await listMerchants(actualData);
+		case 'merchantProfileList':
+			return await getMerchantProfileApi().merchantProfileList(actualData || {});
+		case 'merchantProfileDetail':
+			return await getMerchantProfileApi().merchantProfileDetail(actualData || {});
+		case 'merchantProfileRefreshRun':
+			return await getMerchantProfileApi().merchantProfileRefreshRun(actualData || {});
 		case 'updateSwitch':
 			return await updateSwitch(actualData);
 		case 'merchantPointsMonthlyInsight':
@@ -23505,6 +23963,45 @@ exports.main = async (event, context) => {
 				const r = await recalcAndPersistFrozenAmountForMerchantById(key);
 				if (!r.ok) return { code: 404, message: '商户不存在', data: r };
 				return { code: 0, message: 'ok', data: r };
+			})();
+		case 'merchantFrozenFlowAudit':
+			return await merchantFrozenFlowAudit(actualData || {});
+		case 'merchantPendingSuggest':
+			return await merchantPendingSuggest(actualData || {});
+		case 'merchantPendingApplySuggest':
+			return await (async () => {
+				const key = actualData?.merchantId || actualData?.merchantUserId || actualData?.userId;
+				const merchant = await getMerchantByIdOrUserId(key);
+				if (!merchant) return { code: 404, message: '商户不存在' };
+				const suggest = await computePendingSuggestForMerchant(merchant);
+				if (!suggest) return { code: 500, message: '无法计算建议值' };
+				if (!suggest.needAdjust) {
+					return { code: 0, message: '待提现已与理论一致，无需修改', data: { suggest, applied: false } };
+				}
+				const applyRes = await adminMerchantRecoverPendingBalance(
+					{
+						userId: suggest.userId,
+						merchantId: suggest.merchantId,
+						pendingYuan: suggest.suggestedPendingYuan,
+						reason:
+							safeText(actualData?.reason, 200) ||
+							`按未删流水理论矫正待提现 ${suggest.currentPendingYuan}→${suggest.suggestedPendingYuan}`
+					},
+					event
+				);
+				return {
+					code: applyRes.code,
+					message: applyRes.code === 0 ? '已按理论建议修改待提现' : applyRes.message,
+					data: { suggest, apply: applyRes.data || null, applied: applyRes.code === 0 }
+				};
+			})();
+		case 'merchantReconcileSlicesAndFrozen':
+			return await (async () => {
+				const key = actualData?.merchantId || actualData?.merchantUserId || actualData?.userId;
+				const merchant = await getMerchantByIdOrUserId(key);
+				if (!merchant) return { code: 404, message: '商户不存在' };
+				const r = await reconcileSlicesAndFrozenAfterTradePurge(merchant, 'admin_manual');
+				return { code: 0, message: '已对账分片并重算冻结', data: r };
 			})();
 		case 'debugGetEgressIp':
 			return await debugGetEgressIp();
