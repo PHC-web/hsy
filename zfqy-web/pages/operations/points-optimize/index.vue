@@ -148,6 +148,8 @@
 							<uni-th width="100">商户名称</uni-th>
 							<uni-th width="140">商户编号</uni-th>
 							<uni-th width="140">机具号</uni-th>
+							<uni-th width="80">优化前</uni-th>
+							<uni-th width="80">优化后</uni-th>
 							<uni-th width="80">优化额</uni-th>
 							<uni-th width="80">周</uni-th>
 							<uni-th>备注</uni-th>
@@ -158,6 +160,8 @@
 							<uni-td>{{ item.merchant_name || '-' }}</uni-td>
 							<uni-td class="tiny">{{ item.merchant_user_id || '-' }}</uni-td>
 							<uni-td class="tiny">{{ item.device_ids || '-' }}</uni-td>
+							<uni-td>{{ formatLogBefore(item) }}</uni-td>
+							<uni-td>{{ formatLogAfter(item) }}</uni-td>
 							<uni-td>{{ formatLogAmount(item) }}</uni-td>
 							<uni-td>{{ formatLogWeek(item) }}</uni-td>
 							<uni-td class="tiny">{{ item.remark || item.batch_id || '' }}</uni-td>
@@ -833,13 +837,22 @@ export default {
 				this.loadLogs();
 			}
 		},
+		formatLogMoney(v) {
+			if (v == null || v === '') return '-';
+			const n = Number(v);
+			if (!Number.isFinite(n)) return '-';
+			return n.toFixed(2);
+		},
+		formatLogBefore(item) {
+			if (!item) return '-';
+			return this.formatLogMoney(item.before_total);
+		},
+		formatLogAfter(item) {
+			if (!item) return '-';
+			return this.formatLogMoney(item.after_total);
+		},
 		formatLogAmount(item) {
 			if (!item) return '-';
-			if (item.action === 'manual_set' || item.action === 'manual_clear' || item.action === 'restore_original_all') {
-				const b = Number(item.before_total);
-				const a = Number(item.after_total);
-				if (Number.isFinite(b) && Number.isFinite(a)) return `${b.toFixed(2)}→${a.toFixed(2)}`;
-			}
 			return Number(item.cut_total || 0).toFixed(2);
 		},
 		formatLogWeek(item) {
@@ -1643,7 +1656,9 @@ export default {
 					商户名称: item.merchant_name || this.logMerchant.name || '',
 					商户编号: item.merchant_user_id || this.logMerchant.userId || '',
 					机具号: item.device_ids || this.logSearchDevice || '',
-					砍额: this.formatLogAmount(item),
+					优化前: this.formatLogBefore(item),
+					优化后: this.formatLogAfter(item),
+					优化额: this.formatLogAmount(item),
 					周: this.formatLogWeek(item),
 					备注: item.remark || item.batch_id || ''
 				}));

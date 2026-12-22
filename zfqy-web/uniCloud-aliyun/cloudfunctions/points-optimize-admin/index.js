@@ -292,6 +292,10 @@ exports.main = async (event) => {
 			return await pointsOptimizeApi.pointsSliceRestoreOriginalAll(actualData, event);
 		case 'pointsSliceReconcile':
 			return await pointsOptimizeApi.pointsSliceReconcile(actualData, event);
+		case 'pointsOptimizeMerchantRecords':
+			return await pointsOptimizeApi.pointsOptimizeMerchantRecords(actualData);
+		case 'pointsOptimizeCancelRecords':
+			return await pointsOptimizeApi.pointsOptimizeCancelRecords(actualData, event);
 		default:
 			return { code: 400, message: '无效的操作' };
 	}

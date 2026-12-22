@@ -40,6 +40,11 @@
 				<view v-if="loading" class="loading-tip">
 					<text>加载中…</text>
 				</view>
+
+				<view class="card h5-glass-panel deferred-card">
+					<text class="hero-label">非达标未释放积分</text>
+					<text class="deferred-val">{{ deferredUnlockText }} 分</text>
+				</view>
 				<view class="bottom-spacer"></view>
 			</view>
 		</scroll-view>
@@ -56,12 +61,16 @@ export default {
 			currentMonth: '-',
 			list: [],
 			totalUpcoming: 0,
+			deferredUnlockAmount: 0,
 			ruleNote: ''
 		};
 	},
 	computed: {
 		totalText() {
 			return Number(this.totalUpcoming || 0).toFixed(2);
+		},
+		deferredUnlockText() {
+			return Number(this.deferredUnlockAmount || 0).toFixed(2);
 		}
 	},
 	onShow() {
@@ -84,6 +93,7 @@ export default {
 				this.currentMonth = d.currentMonth || '-';
 				this.list = Array.isArray(d.list) ? d.list : [];
 				this.totalUpcoming = Number(d.totalUpcoming || 0);
+				this.deferredUnlockAmount = Number(d.deferredUnlockAmount || 0);
 				this.ruleNote = d.ruleNote || '';
 			} finally {
 				this.loading = false;
@@ -160,6 +170,14 @@ export default {
 	margin-top: 10px;
 	font-size: 12px;
 	color: #64748b;
+	line-height: 1.55;
+}
+.deferred-val {
+	display: block;
+	font-size: 26px;
+	font-weight: 800;
+	color: #d97706;
+	letter-spacing: 0.02em;
 }
 
 .note-card {

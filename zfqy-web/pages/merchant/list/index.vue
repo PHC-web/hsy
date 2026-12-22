@@ -41,6 +41,7 @@
 							<uni-th align="center" width="90">已提现</uni-th>
 							<uni-th align="center" width="90">冻结金额</uni-th>
 							<uni-th align="center" width="100">本月待解锁</uni-th>
+							<uni-th align="center" width="100">待返还积分</uni-th>
 							<uni-th align="center" width="70">优惠券</uni-th>
 							<uni-th align="center" width="90" filter-type="select" :filter-data="useStatusFilterData" @filter-change="headerFilterChange($event, 'useStatus')">使用状态</uni-th>
 							<uni-th align="center" width="150" filter-type="timestamp" @filter-change="headerFilterChange($event, 'loginTime')">最后登录</uni-th>
@@ -79,6 +80,7 @@
 							<uni-td align="center" class="money">{{ item.withdrawn }}</uni-td>
 							<uni-td align="center" class="money">{{ item.frozenAmount }}</uni-td>
 							<uni-td align="center" class="money">{{ item.monthUnlockAmount }}</uni-td>
+							<uni-td align="center" class="money">{{ item.deferredUnlockAmount }}</uni-td>
 							<uni-td align="center">{{ item.couponCount }}</uni-td>
 							<uni-td align="center">
 								<switch :checked="item.status" @change="onSwitch(item, 'status', $event.detail.value)" />
@@ -309,7 +311,13 @@
 				<view class="points-insight-title">{{ pointsInsight.title || '商户积分明细' }}</view>
 				<scroll-view class="points-insight-scroll" scroll-y>
 					<view class="points-rule-tip">
-						<text>规则说明：当月每满 1 万有 1 个档位；该档位会对每个来源月独立生效（即每个来源月最多释放当月档位数的分片），未释放分片当月流失不顺延。「生成积分」仅统计已领取（不含过期/未领）；片积分预览为生效值（含积分优化）。</text>
+						<text>规则说明：当月每满 1 万有 1 个档位；该档位会对每个来源月独立生效（即每个来源月最多释放当月档位数的分片）。自 2026-12 起，月末因档位不够未释放的片累加进「待返还积分」；本月档位超过应到期片最大值后，每多 1 万从待返还返 min(7.6, 余额) 到待领取。「生成积分」仅统计已领取（不含过期/未领）；片积分预览为生效值（含积分优化）。</text>
+					</view>
+					<view class="points-section">
+						<view class="points-section-hd">待返还积分</view>
+						<view class="points-rule-tip points-rule-tip--compact">
+							<text>池余额 {{ formatInsightPoints(pointsInsight.deferredUnlock && pointsInsight.deferredUnlock.pool) }}；本月已返还未领 {{ formatInsightPoints(pointsInsight.deferredUnlock && pointsInsight.deferredUnlock.pendingReturn) }}。本月档位 {{ (pointsInsight.deferredUnlock && pointsInsight.deferredUnlock.tiers) || 0 }}，应到期片最大值 {{ (pointsInsight.deferredUnlock && pointsInsight.deferredUnlock.maxDue) || 0 }}。池本身不计入预计提现率。</text>
+						</view>
 					</view>
 					<view class="points-section">
 						<view class="points-section-hd">A. 月度总览</view>
@@ -457,13 +465,17 @@
 			</view>
 		</uni-popup>
 		<uni-popup ref="slicePopup" type="center">
-			<view class="slice-modal">
+			<view class="slice-modal" :class="{ 'slice-modal-records': sliceTab === 'records' }">
 				<view class="slice-title">优化调整 · {{ sliceMerchant.name || sliceMerchant.userId }}</view>
 				<view class="slice-hint">
 					白名单：{{ sliceMerchant.whitelist ? '是' : '否' }} · 已执行={{ sliceMerchant.applied }} ·
 					应达周={{ sliceMerchant.dueWeeks }}
 				</view>
-				<scroll-view scroll-y class="slice-scroll">
+				<view class="slice-tab-bar">
+					<text :class="['slice-tab', sliceTab === 'slices' ? 'slice-tab-active' : '']" @click="switchSliceTab('slices')">分片调整</text>
+					<text :class="['slice-tab', sliceTab === 'records' ? 'slice-tab-active' : '']" @click="switchSliceTab('records')">优化记录</text>
+				</view>
+				<scroll-view v-if="sliceTab === 'slices'" scroll-y class="slice-scroll">
 					<view v-for="group in sliceGroupsByMonth" :key="group.targetYm" class="slice-month-block">
 						<view class="slice-month-head">
 							<text class="slice-month-title">待返月份 {{ group.targetYmLabel }}</text>
@@ -490,11 +502,83 @@
 					</view>
 					<view v-if="!sliceList.length" class="slice-hint">暂无分片（可先点对账）</view>
 				</scroll-view>
+				<view v-else class="opt-record-wrap">
+					<scroll-view scroll-x scroll-y class="opt-record-scroll">
+						<uni-table border stripe :loading="optRecordLoading" emptyText="暂无优化记录">
+							<uni-tr>
+								<uni-th align="center" width="46">
+									<checkbox :checked="optRecordAllSelected" :disabled="!optRecordCancelableIds.length" @click.stop="toggleOptRecordSelectAll" />
+								</uni-th>
+								<uni-th align="center" width="170" filter-type="search" @filter-change="optRecordFilterChange($event, 'optId')">优化 id</uni-th>
+								<uni-th align="center" width="160" filter-type="timestamp" @filter-change="optRecordFilterChange($event, 'optDate')">优化日期</uni-th>
+								<uni-th align="center" width="130" filter-type="select" :filter-data="optRecordTypeFilterData" @filter-change="optRecordFilterChange($event, 'action')">优化类型</uni-th>
+								<uni-th align="center" width="80">优化前</uni-th>
+								<uni-th align="center" width="80">优化后</uni-th>
+								<uni-th align="center" width="80">待提现</uni-th>
+								<uni-th align="center" width="80">冻结</uni-th>
+								<uni-th align="center" width="140">M+1</uni-th>
+								<uni-th align="center" width="140">M+2</uni-th>
+								<uni-th align="center" width="140">M+3</uni-th>
+								<uni-th align="center" width="140">M+4</uni-th>
+								<uni-th align="center" width="90">本月待解锁</uni-th>
+								<uni-th align="center" width="90">待返还积分</uni-th>
+								<uni-th align="center" width="120">操作</uni-th>
+							</uni-tr>
+							<uni-tr v-for="row in optRecordList" :key="row.id">
+								<uni-td align="center">
+									<checkbox
+										:checked="optRecordSelectedIds.indexOf(row.id) >= 0"
+										:disabled="!row.canCancel"
+										@click.stop="toggleOptRecordSelect(row)"
+									/>
+								</uni-td>
+								<uni-td align="center">{{ row.optId || '-' }}</uni-td>
+								<uni-td align="center">{{ row.optDate || '-' }}</uni-td>
+								<uni-td align="center">{{ row.actionLabel }}</uni-td>
+								<uni-td align="center">{{ formatOptAmt(row.beforeTotal) }}</uni-td>
+								<uni-td align="center">{{ formatOptAmt(row.afterTotal) }}</uni-td>
+								<uni-td align="center">{{ row.pendingText }}</uni-td>
+								<uni-td align="center">{{ row.frozenText }}</uni-td>
+								<uni-td align="center">{{ row.m1Text }}</uni-td>
+								<uni-td align="center">{{ row.m2Text }}</uni-td>
+								<uni-td align="center">{{ row.m3Text }}</uni-td>
+								<uni-td align="center">{{ row.m4Text }}</uni-td>
+								<uni-td align="center">{{ row.monthUnlockText }}</uni-td>
+								<uni-td align="center">{{ row.deferredText }}</uni-td>
+								<uni-td align="center">
+									<button
+										v-if="row.showCancel"
+										size="mini"
+										type="warn"
+										:disabled="!row.canCancel || optRecordLoading"
+										@click="confirmCancelOptRecord(row)"
+									>取消本次优化</button>
+									<text v-else-if="row.cancelled" class="opt-record-muted">已取消</text>
+									<text v-else class="opt-record-muted">-</text>
+								</uni-td>
+							</uni-tr>
+						</uni-table>
+					</scroll-view>
+					<view class="opt-record-pager">
+						<text>共 {{ optRecordTotal }} 条</text>
+						<button size="mini" :disabled="optRecordPage <= 1 || optRecordLoading" @click="changeOptRecordPage(-1)">上一页</button>
+						<text>{{ optRecordPage }} / {{ optRecordPageCount }}</text>
+						<button size="mini" :disabled="optRecordPage >= optRecordPageCount || optRecordLoading" @click="changeOptRecordPage(1)">下一页</button>
+					</view>
+				</view>
 				<view class="slice-actions">
-					<button size="mini" type="warn" :loading="sliceLoading" :disabled="!sliceList.length" @click="confirmRestoreOriginal">
+					<button
+						v-if="sliceTab === 'records'"
+						size="mini"
+						type="warn"
+						:loading="optRecordLoading"
+						:disabled="!optRecordSelectedIds.length"
+						@click="confirmBatchCancelOptRecords"
+					>批量取消优化</button>
+					<button v-if="sliceTab === 'slices'" size="mini" type="warn" :loading="sliceLoading" :disabled="!sliceList.length" @click="confirmRestoreOriginal">
 						一键回到优化前
 					</button>
-					<button size="mini" :loading="sliceLoading" @click="reconcileSlices">对账原始片</button>
+					<button v-if="sliceTab === 'slices'" size="mini" :loading="sliceLoading" @click="reconcileSlices">对账原始片</button>
 					<button size="mini" @click="closeSlices">关闭</button>
 				</view>
 			</view>
@@ -665,7 +749,8 @@ export default {
 				monthlyOverview: [],
 				monthlyClaimedSummary: [],
 				sliceDetails: [],
-				tradeSamples: []
+				tradeSamples: [],
+				deferredUnlock: { pool: 0, pendingReturn: 0, maxDue: 0, tiers: 0 }
 			},
 			deviceManage: {
 				title: '',
@@ -734,7 +819,28 @@ export default {
 				origDailyStart: '',
 				origDailyEnd: ''
 			},
-			sliceList: []
+			sliceList: [],
+			sliceTab: 'slices',
+			optRecordLoading: false,
+			optRecordList: [],
+			optRecordTotal: 0,
+			optRecordPage: 1,
+			optRecordPageSize: 20,
+			optRecordSelectedIds: [],
+			optRecordFilter: {
+				optId: '',
+				action: '',
+				timeStart: '',
+				timeEnd: ''
+			},
+			optRecordTypeFilterData: [
+				{ text: '登录周优化', value: 'login_week_up' },
+				{ text: '月度优化', value: 'monthly_up' },
+				{ text: '模拟砍一周', value: 'login_week_sim' },
+				{ text: '模拟月度优化', value: 'monthly_sim' },
+				{ text: '人工改片', value: 'manual_set' },
+				{ text: '人工取消优化', value: 'manual_cancel_opt' }
+			]
 		};
 	},
 	computed: {
@@ -784,6 +890,17 @@ export default {
 					effectiveSum: Number(sum.toFixed(2))
 				};
 			});
+		},
+		optRecordPageCount() {
+			const size = Number(this.optRecordPageSize) || 20;
+			return Math.max(1, Math.ceil((Number(this.optRecordTotal) || 0) / size));
+		},
+		optRecordCancelableIds() {
+			return (this.optRecordList || []).filter((r) => r && r.canCancel).map((r) => r.id);
+		},
+		optRecordAllSelected() {
+			const ids = this.optRecordCancelableIds;
+			return ids.length > 0 && ids.every((id) => this.optRecordSelectedIds.indexOf(id) >= 0);
 		}
 	},
 	mounted() {
@@ -1585,6 +1702,7 @@ export default {
 				已提现: x.withdrawn || '',
 				冻结金额: x.frozenAmount || '',
 				本月待解锁: x.monthUnlockAmount || '',
+				待返还积分: x.deferredUnlockAmount || '',
 				优惠券: x.couponCount || 0,
 				使用状态: x.useStatus || '',
 				最后登录: x.loginTime || '',
@@ -1792,7 +1910,7 @@ export default {
 		async openPointsInsight(item) {
 			if (!item || !item.userId) return;
 			this.pointsInsightLoading = true;
-			this.pointsInsight = { title: `${item.wxUser || item.userId} 积分明细`, monthlyOverview: [], monthlyClaimedSummary: [], sliceDetails: [], tradeSamples: [], upgradeClearLogs: [] };
+			this.pointsInsight = { title: `${item.wxUser || item.userId} 积分明细`, monthlyOverview: [], monthlyClaimedSummary: [], sliceDetails: [], tradeSamples: [], upgradeClearLogs: [], deferredUnlock: { pool: 0, pendingReturn: 0, maxDue: 0, tiers: 0 } };
 			this.$refs.pointsInsightPopup.open();
 			try {
 				const res = await this.$request(
@@ -1811,7 +1929,8 @@ export default {
 					monthlyClaimedSummary: d.monthlyClaimedSummary || [],
 					sliceDetails: d.sliceDetails || [],
 					tradeSamples: d.tradeSamples || [],
-					upgradeClearLogs: d.upgradeClearLogs || []
+					upgradeClearLogs: d.upgradeClearLogs || [],
+					deferredUnlock: d.deferredUnlock || { pool: 0, pendingReturn: 0, maxDue: 0, tiers: 0 }
 				};
 			} finally {
 				this.pointsInsightLoading = false;
@@ -1840,6 +1959,12 @@ export default {
 		async openPointsSlices(item) {
 			const uid = item && (item.userId || item.id);
 			if (!uid) return;
+			this.sliceTab = 'slices';
+			this.optRecordList = [];
+			this.optRecordTotal = 0;
+			this.optRecordPage = 1;
+			this.optRecordSelectedIds = [];
+			this.optRecordFilter = { optId: '', action: '', timeStart: '', timeEnd: '' };
 			this.sliceLoading = true;
 			uni.showLoading({ title: '加载中', mask: true });
 			try {
@@ -1852,6 +1977,122 @@ export default {
 		},
 		closeSlices() {
 			this.$refs.slicePopup && this.$refs.slicePopup.close();
+		},
+		formatOptAmt(n) {
+			const x = Number(n);
+			return Number.isFinite(x) ? x.toFixed(2) : '0.00';
+		},
+		async switchSliceTab(tab) {
+			this.sliceTab = tab === 'records' ? 'records' : 'slices';
+			if (this.sliceTab === 'records') await this.loadOptRecords();
+		},
+		optRecordFilterChange(e, field) {
+			const { filterType, filter } = e || {};
+			if (field === 'optId' && filterType === 'search') {
+				this.optRecordFilter.optId = String(filter == null ? '' : filter).trim().slice(0, 40);
+			} else if (field === 'action' && filterType === 'select') {
+				this.optRecordFilter.action = Array.isArray(filter) && filter.length ? String(filter[0]) : '';
+			} else if (field === 'optDate' && filterType === 'timestamp') {
+				const { start, end } = this.parseTimestampRange(filter);
+				this.optRecordFilter.timeStart = start;
+				this.optRecordFilter.timeEnd = end;
+			}
+			this.optRecordPage = 1;
+			this.optRecordSelectedIds = [];
+			this.loadOptRecords();
+		},
+		async loadOptRecords() {
+			const uid = this.sliceMerchant && this.sliceMerchant.userId;
+			if (!uid) return;
+			this.optRecordLoading = true;
+			try {
+				const res = await this.$request(
+					'pointsOptimizeMerchantRecords',
+					{
+						merchantUserId: uid,
+						page: this.optRecordPage,
+						pageSize: this.optRecordPageSize,
+						optId: this.optRecordFilter.optId,
+						action: this.optRecordFilter.action,
+						timeStart: this.optRecordFilter.timeStart,
+						timeEnd: this.optRecordFilter.timeEnd
+					},
+					{ functionName: 'points-optimize-admin' }
+				);
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '加载优化记录失败', icon: 'none' });
+					return;
+				}
+				this.optRecordList = (res.data && res.data.list) || [];
+				this.optRecordTotal = Number((res.data && res.data.total) || 0);
+				const keep = new Set(this.optRecordCancelableIds);
+				this.optRecordSelectedIds = this.optRecordSelectedIds.filter((id) => keep.has(id));
+			} finally {
+				this.optRecordLoading = false;
+			}
+		},
+		changeOptRecordPage(delta) {
+			const next = Math.min(this.optRecordPageCount, Math.max(1, this.optRecordPage + Number(delta || 0)));
+			if (next === this.optRecordPage) return;
+			this.optRecordPage = next;
+			this.optRecordSelectedIds = [];
+			this.loadOptRecords();
+		},
+		toggleOptRecordSelect(row) {
+			if (!row || !row.canCancel) return;
+			const idx = this.optRecordSelectedIds.indexOf(row.id);
+			if (idx >= 0) this.optRecordSelectedIds.splice(idx, 1);
+			else this.optRecordSelectedIds.push(row.id);
+		},
+		toggleOptRecordSelectAll() {
+			if (this.optRecordAllSelected) this.optRecordSelectedIds = [];
+			else this.optRecordSelectedIds = this.optRecordCancelableIds.slice();
+		},
+		confirmCancelOptRecord(row) {
+			if (!row || !row.canCancel) {
+				uni.showToast({ title: (row && row.cancelReason) || '不能取消', icon: 'none' });
+				return;
+			}
+			uni.showModal({
+				title: '取消本次优化',
+				content: `确认取消优化 ${row.optId}？将按该笔当时的差额加回。`,
+				confirmText: '确认取消',
+				success: (r) => {
+					if (r.confirm) this.cancelOptRecords([row.id]);
+				}
+			});
+		},
+		confirmBatchCancelOptRecords() {
+			if (!this.optRecordSelectedIds.length) return;
+			uni.showModal({
+				title: '批量取消优化',
+				content: `确认取消已选 ${this.optRecordSelectedIds.length} 笔优化？将按各笔当时的差额加回。`,
+				confirmText: '确认取消',
+				success: (r) => {
+					if (r.confirm) this.cancelOptRecords(this.optRecordSelectedIds.slice());
+				}
+			});
+		},
+		async cancelOptRecords(ids) {
+			const uid = this.sliceMerchant && this.sliceMerchant.userId;
+			if (!uid || !ids || !ids.length) return;
+			this.optRecordLoading = true;
+			try {
+				const res = await this.$request(
+					'pointsOptimizeCancelRecords',
+					{ merchantUserId: uid, ids },
+					{ functionName: 'points-optimize-admin' }
+				);
+				uni.showToast({
+					title: res.message || (res.code === 0 ? '已取消' : '取消失败'),
+					icon: 'none'
+				});
+				this.optRecordSelectedIds = [];
+				await this.loadOptRecords();
+				await this.loadSliceState(uid);
+			} finally {
+				this.optRecordLoading = false;
+			}
 		},
 		confirmRestoreOriginal() {
 			const uid = this.sliceMerchant && this.sliceMerchant.userId;
@@ -3419,6 +3660,46 @@ export default {
 	border-radius: 10px;
 	padding: 14px;
 	box-sizing: border-box;
+}
+.slice-modal-records {
+	width: 1180px;
+}
+.slice-tab-bar {
+	display: flex;
+	gap: 16px;
+	margin-top: 10px;
+	border-bottom: 1px solid #ebeef5;
+}
+.slice-tab {
+	padding: 6px 2px 8px;
+	font-size: 13px;
+	color: #606266;
+	cursor: pointer;
+}
+.slice-tab-active {
+	color: #2979ff;
+	font-weight: 700;
+	border-bottom: 2px solid #2979ff;
+}
+.opt-record-wrap {
+	margin-top: 8px;
+}
+.opt-record-scroll {
+	height: 52vh;
+	width: 100%;
+}
+.opt-record-pager {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	margin-top: 8px;
+	font-size: 12px;
+	color: #606266;
+}
+.opt-record-muted {
+	font-size: 12px;
+	color: #909399;
 }
 .slice-title {
 	font-size: 16px;

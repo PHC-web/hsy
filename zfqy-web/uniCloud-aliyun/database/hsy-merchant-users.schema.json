@@ -29,6 +29,8 @@
 		"pending_withdraw": { "bsonType": "number", "description": "待提现", "default": 0 },
 		"withdrawn": { "bsonType": "number", "description": "已提现", "default": 0 },
 		"frozen_amount": { "bsonType": "number", "description": "冻结金额", "default": 0 },
+		"deferred_unlock_amount": { "bsonType": "number", "description": "待返还积分", "default": 0 },
+		"deferred_unlock_accrued_ym": { "bsonType": "string", "description": "待返还积分已累加到的自然月 YYYY-MM" },
 		"coupon_count": { "bsonType": "number", "description": "优惠券数量", "default": 0 },
 		"use_status": { "bsonType": "number", "description": "使用状态：1正常，0异常", "default": 1 },
 		"status": { "bsonType": "bool", "description": "使用状态开关（true启用/false禁用）", "default": true },

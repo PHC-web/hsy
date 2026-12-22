@@ -393,12 +393,33 @@ async function liveCurrentMonthUnlockYuan(uids) {
 					{ merchant_user_id: matchUid },
 					{ is_deleted: _.neq(true) },
 					{ is_claimed: _.neq(true) },
+					{ moved_to_deferred_unlock: _.neq(true) },
 					{ target_ym: curYm }
 				])
 			)
 			.group({ _id: null, total: $.sum('$effective_amount') })
 			.end();
-		const t = agg && agg.data && agg.data[0] ? Number(agg.data[0].total || 0) : 0;
+		let t = agg && agg.data && agg.data[0] ? Number(agg.data[0].total || 0) : 0;
+		try {
+			const retRows = await fetchAllQueryPages(
+				incomePacketCollection,
+				{
+					merchant_user_id: matchUid,
+					subsidy_kind: 'deferred_unlock_return',
+					status: 'pending',
+					is_deleted: false,
+					month_no: curYm
+				},
+				{ field: { amount: true, expire_time: true, status: true } }
+			);
+			const now = Date.now();
+			for (const p of retRows || []) {
+				if (p.expire_time && Number(p.expire_time) < now) continue;
+				t += Number(p.amount || 0);
+			}
+		} catch (eRet) {
+			console.error('liveCurrentMonthUnlockYuan return packets', eRet);
+		}
 		return roundYuan2(t);
 	} catch (e) {
 		console.error('liveCurrentMonthUnlockYuan', e);
@@ -456,6 +477,7 @@ function claimEventType(kind) {
 	const k = safeText(kind, 48);
 	if (k === 'trade_first') return { type: 'claim_first', label: '领取首期' };
 	if (k === 'release_pool_history') return { type: 'claim_pool', label: '领取分期待返' };
+	if (k === 'deferred_unlock_return') return { type: 'claim_deferred_return', label: '领取待返还返还' };
 	if (k === 'coupon_reward') return { type: 'claim_coupon', label: '领取优惠券' };
 	return { type: 'claim_other', label: '领取积分' };
 }
@@ -742,6 +764,32 @@ async function opsPointsBalanceLog(data = {}) {
 		console.error('opsPointsBalanceLog withdraw', e);
 	}
 
+	let deferredLogs = [];
+	try {
+		deferredLogs = await fetchAllQueryPages(
+			operationLogCollection,
+			{
+				user_id: idWhere,
+				action: _.in([
+					'deferred_unlock_accrue',
+					'deferred_unlock_return',
+					'deferred_unlock_tier_drop',
+					'deferred_unlock_optimize',
+					'deferred_unlock_clear'
+				])
+			},
+			{
+				field: {
+					action: true,
+					create_time: true,
+					content: true
+				}
+			}
+		);
+	} catch (e) {
+		console.error('opsPointsBalanceLog deferred unlock', e);
+	}
+
 	let adminPendingLogs = [];
 	try {
 		adminPendingLogs = await fetchAllQueryPages(
@@ -781,7 +829,8 @@ async function opsPointsBalanceLog(data = {}) {
 			pendingDelta: roundYuan2(row.amount),
 			frozenAdd: claimFrozenDeltaYuan(row),
 			cutTotal: 0,
-			unlockConsume: meta.type === 'claim_pool' ? roundYuan2(row.amount) : 0,
+			unlockConsume:
+				meta.type === 'claim_pool' || meta.type === 'claim_deferred_return' ? roundYuan2(row.amount) : 0,
 			sortKey: `c_${row._id}`
 		});
 	}
@@ -855,6 +904,20 @@ async function opsPointsBalanceLog(data = {}) {
 			cutTotal: 0,
 			setPending: roundYuan2(row.after_pending_balance),
 			sortKey: `a_${row._id}`
+		});
+	}
+	for (const row of deferredLogs) {
+		events.push({
+			id: `du_${row._id}`,
+			ts: Number(row.create_time || 0),
+			type: 'deferred_unlock',
+			label: '待返还积分',
+			title: String(row.content || '待返还积分变动'),
+			flow: 0,
+			pendingDelta: 0,
+			frozenAdd: 0,
+			cutTotal: 0,
+			sortKey: `d_${row._id}`
 		});
 	}
 

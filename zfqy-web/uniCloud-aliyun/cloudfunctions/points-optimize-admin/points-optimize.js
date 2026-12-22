@@ -33,9 +33,11 @@ const TASK_LOG_ACTIONS = [
 ];
 /** 按流水优化：白名单增删（开关变更记在 bizConfig，此处仅白名单） */
 const FLOW_TASK_LOG_ACTIONS = ['flow_whitelist_add', 'flow_whitelist_remove'];
-const TASK_LOG_ACTION_SET = new Set([...TASK_LOG_ACTIONS, ...FLOW_TASK_LOG_ACTIONS]);
+const TASK_LOG_ACTION_SET = new Set([...TASK_LOG_ACTIONS, ...FLOW_TASK_LOG_ACTIONS, 'manual_cancel_opt']);
 
 const { createMonthlyOptimizeApi } = require('./monthly-optimize.js');
+const deferredUnlock = require('./deferred-unlock.js');
+const { createOptimizeRecordApi, RECORD_ACTION_SET } = require('./optimize-record.js');
 
 function floor2(n) {
 	const x = Number(n || 0);
@@ -53,6 +55,7 @@ function isAutoOptimizableSlice(s) {
 	if (!s) return false;
 	// 仅「后续不优化」跳过；有人工金额仍按生效值参与每周系数乘算
 	if (s.opt_skip) return false;
+	if (s.moved_to_deferred_unlock) return false;
 	return true;
 }
 
@@ -141,20 +144,40 @@ function createPointsOptimizeApi(deps) {
 	const logCol = db.collection('hsy-points-optimize-logs');
 	const taskCol = db.collection('hsy-points-optimize-tasks');
 	const packetCol = db.collection('hsy-income-packets');
+	let optimizeRecordApi = null;
 
 	async function addLog(doc) {
 		const action = safeText(doc && doc.action, 48);
 		if (!TASK_LOG_ACTION_SET.has(action)) return;
 		try {
-			await logCol.add(
-				Object.assign(
-					{
-						create_time: nowTs(),
-						dry_run: false
-					},
-					doc || {}
-				)
+			let payload = Object.assign(
+				{
+					create_time: nowTs(),
+					dry_run: false
+				},
+				doc || {}
 			);
+			if (RECORD_ACTION_SET.has(action) && action !== 'manual_cancel_opt') {
+				if (payload.pending_before == null || payload.frozen_before == null) {
+					try {
+						const m = await getMerchantByIdOrUserId(payload.merchant_user_id);
+						if (m) {
+							const pending =
+								m.account_points != null && m.account_points !== ''
+									? Number(m.account_points)
+									: Number(m.withdraw_pending_balance || 0);
+							const frozen = Number(m.frozen_amount || 0);
+							if (payload.pending_before == null) {
+								payload.pending_before = pending;
+								payload.pending_after = pending;
+							}
+							if (payload.frozen_before == null) payload.frozen_before = frozen;
+						}
+					} catch (e) {}
+				}
+				if (optimizeRecordApi) payload = await optimizeRecordApi.enrichNewLog(payload);
+			}
+			await logCol.add(payload);
 		} catch (e) {
 			console.error('pointsOptimize addLog', e);
 		}
@@ -664,6 +687,14 @@ function createPointsOptimizeApi(deps) {
 		// 正式执行才写库对账；预览只读账本，无账本时内存按流水估算（避免整页对账超时）
 		if (!dryRun) {
 			await reconcileOriginal(merchant, { operator, batchId, silentLog: true, biz: options.biz });
+			try {
+				await deferredUnlock.syncMerchantDeferredUnlock(db, merchant, now, {
+					claimValidDays: (options.biz && options.biz.incomePacketClaimValidDays) || undefined,
+					optimizeConfig: options.biz && options.biz.optimizeConfig
+				});
+			} catch (e) {
+				console.error('login week deferred unlock sync', e);
+			}
 		}
 
 		const curYm = subsidyEngine.monthNoFromTs(now);
@@ -696,10 +727,21 @@ function createPointsOptimizeApi(deps) {
 		let curApplied = applied;
 		let totalCut = 0;
 		const allDiffs = [];
+		if (merchant.deferred_unlock_amount == null) {
+			try {
+				const full = await getMerchantByIdOrUserId(merchantUserId);
+				if (full) merchant.deferred_unlock_amount = full.deferred_unlock_amount;
+			} catch (e) {}
+		}
 
 		for (let w = applied + 1; w <= dueWeeks; w += 1) {
 			const { diffs, beforeTotal, afterTotal, cutTotal } = applyOneWeekCutInMemory(autoSlices, weekFactor);
-			totalCut = floor2(totalCut + cutTotal);
+			const poolCut = await deferredUnlock.cutDeferredUnlockPool(db, merchant, weekFactor, now, { dryRun });
+			if (dryRun) merchant.deferred_unlock_amount = poolCut.after;
+			const beforeAll = floor2(beforeTotal + poolCut.before);
+			const afterAll = floor2(afterTotal + poolCut.after);
+			const cutAll = floor2(beforeAll - afterAll);
+			totalCut = floor2(totalCut + cutAll);
 			allDiffs.push(...diffs);
 			if (!dryRun) {
 				await addLog({
@@ -709,11 +751,14 @@ function createPointsOptimizeApi(deps) {
 					operator,
 					before_week: w - 1,
 					after_week: w,
-					before_total: beforeTotal,
-					after_total: afterTotal,
-					cut_total: cutTotal,
+					before_total: beforeAll,
+					after_total: afterAll,
+					cut_total: cutAll,
 					week_factor: weekFactor,
-					slice_diffs: diffs.slice(0, 200),
+					deferred_unlock_before: poolCut.before,
+					deferred_unlock_after: poolCut.after,
+					deferred_unlock_cut: poolCut.cut,
+					slice_diffs: diffs,
 					anchor_ts: anchorTsOf(merchant),
 					idle_days: idleDaysOf(merchant, now),
 					due_weeks: dueWeeks,
@@ -820,7 +865,8 @@ function createPointsOptimizeApi(deps) {
 			);
 			autoSlices = slices.filter((s) => isAutoOptimizableSlice(s));
 		}
-		if (!autoSlices.length) {
+		const poolNow = floor2(merchant.deferred_unlock_amount || 0);
+		if (!autoSlices.length && !(poolNow > 0)) {
 			return {
 				code: 0,
 				message: reconciled
@@ -838,17 +884,24 @@ function createPointsOptimizeApi(deps) {
 		}
 
 		const { diffs, beforeTotal, afterTotal, cutTotal } = applyOneWeekCutInMemory(autoSlices, weekFactor);
+		const poolCut = await deferredUnlock.cutDeferredUnlockPool(db, merchant, weekFactor, now);
+		const beforeAll = floor2(beforeTotal + poolCut.before);
+		const afterAll = floor2(afterTotal + poolCut.after);
+		const cutAll = floor2(beforeAll - afterAll);
 		await addLog({
 			action: 'login_week_sim',
 			merchant_user_id: merchantUserId,
 			operator,
 			before_week: applied,
 			after_week: nextApplied,
-			before_total: beforeTotal,
-			after_total: afterTotal,
-			cut_total: cutTotal,
+			before_total: beforeAll,
+			after_total: afterAll,
+			cut_total: cutAll,
 			week_factor: weekFactor,
-			slice_diffs: diffs.slice(0, 200),
+			deferred_unlock_before: poolCut.before,
+			deferred_unlock_after: poolCut.after,
+			deferred_unlock_cut: poolCut.cut,
+			slice_diffs: diffs,
 			anchor_ts: anchorTsOf(merchant),
 			idle_days: idleDaysOf(merchant, now),
 			due_weeks: calcDueWeeks(merchant, now),
@@ -877,15 +930,15 @@ function createPointsOptimizeApi(deps) {
 
 		return {
 			code: 0,
-			message: `模拟砍一周完成，砍额 ${floor2(cutTotal).toFixed(2)}`,
+			message: `模拟砍一周完成，砍额 ${floor2(cutAll).toFixed(2)}`,
 			data: {
 				action: 'simulated',
 				merchantUserId,
 				beforeApplied: applied,
 				afterApplied: nextApplied,
-				beforeTotal,
-				afterTotal,
-				cutTotal: floor2(cutTotal),
+				beforeTotal: beforeAll,
+				afterTotal: afterAll,
+				cutTotal: floor2(cutAll),
 				diffCount: diffs.length,
 				reconciled
 			}
@@ -933,7 +986,8 @@ function createPointsOptimizeApi(deps) {
 				login_time: true,
 				create_time: true,
 				points_opt_week_applied: true,
-				points_opt_whitelist: true
+				points_opt_whitelist: true,
+				deferred_unlock_amount: true
 			})
 			.orderBy('_id', 'asc')
 			.skip(skip)
@@ -1052,6 +1106,7 @@ function createPointsOptimizeApi(deps) {
 				create_time: true,
 				points_opt_week_applied: true,
 				points_opt_whitelist: true,
+				deferred_unlock_amount: true,
 				wx_nickname: true
 			})
 			.orderBy('_id', 'asc')
@@ -2055,6 +2110,24 @@ function createPointsOptimizeApi(deps) {
 		DB_WRITE_CONCURRENCY
 	});
 
+	optimizeRecordApi = createOptimizeRecordApi({
+		db,
+		_,
+		logCol,
+		sliceCol,
+		packetCol,
+		merchantCollection,
+		effectiveOf,
+		safeText,
+		nowTs,
+		formatTime,
+		getMerchantByIdOrUserId,
+		syncPendingPacketsForSlices,
+		recalcFrozen,
+		invalidateH5MerchantCaches,
+		getOperator
+	});
+
 	return {
 		pointsOptimizeLoginPreview,
 		pointsOptimizeLoginRun,
@@ -2073,6 +2146,8 @@ function createPointsOptimizeApi(deps) {
 		pointsSliceManualSet,
 		pointsSliceRestoreOriginalAll,
 		pointsSliceReconcile,
+		pointsOptimizeMerchantRecords: (...args) => optimizeRecordApi.pointsOptimizeMerchantRecords(...args),
+		pointsOptimizeCancelRecords: (...args) => optimizeRecordApi.pointsOptimizeCancelRecords(...args),
 		onMerchantLoginAnchorReset,
 		reconcileOriginal,
 		optimizeLoginWeeks,

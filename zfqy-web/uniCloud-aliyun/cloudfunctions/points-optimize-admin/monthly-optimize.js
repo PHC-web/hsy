@@ -5,6 +5,8 @@
  * 砍：待提现（account_points / withdraw_pending_balance）、未领分片、frozen_amount。
  */
 
+const deferredUnlock = require('./deferred-unlock.js');
+
 function createMonthlyOptimizeApi(ctx) {
 	const {
 		db,
@@ -395,6 +397,17 @@ function createMonthlyOptimizeApi(ctx) {
 			return { action: 'skip_whitelist', merchantUserId };
 		}
 
+		if (!dryRun) {
+			try {
+				await deferredUnlock.syncMerchantDeferredUnlock(db, merchant, now, {
+					claimValidDays: biz && biz.incomePacketClaimValidDays,
+					optimizeConfig: biz && biz.optimizeConfig
+				});
+			} catch (e) {
+				console.error('monthly optimize deferred unlock sync', e);
+			}
+		}
+
 		const firstBindTs = await resolveFirstBindTs(merchant);
 		if (!(firstBindTs > 0)) {
 			return { action: 'skip_no_bind', merchantUserId };
@@ -436,8 +449,15 @@ function createMonthlyOptimizeApi(ctx) {
 		const afterFrozen = floor2(beforeFrozen * cfg.keepFactor);
 		const frozenCut = floor2(beforeFrozen - afterFrozen);
 
-		const beforeTotal = floor2(beforePending + sliceCut.beforeTotal + beforeFrozen);
-		const afterTotal = floor2(afterPending + sliceCut.afterTotal + afterFrozen);
+		const poolPreview = await deferredUnlock.cutDeferredUnlockPool(db, merchant, cfg.keepFactor, now, {
+			dryRun: true
+		});
+		const beforeDeferred = floor2(poolPreview.before);
+		const afterDeferred = floor2(poolPreview.after);
+		const deferredCut = floor2(poolPreview.cut);
+
+		const beforeTotal = floor2(beforePending + sliceCut.beforeTotal + beforeFrozen + beforeDeferred);
+		const afterTotal = floor2(afterPending + sliceCut.afterTotal + afterFrozen + afterDeferred);
 		const cutTotal = floor2(beforeTotal - afterTotal);
 
 		if (!gate.ok) {
@@ -462,6 +482,7 @@ function createMonthlyOptimizeApi(ctx) {
 				pendingCut,
 				frozenCut,
 				sliceCut: sliceCut.cutTotal,
+				deferredCut,
 				dryRun,
 				cfg
 			};
@@ -475,6 +496,7 @@ function createMonthlyOptimizeApi(ctx) {
 					sliceCut.diffs.map((d) => autoSlices.find((x) => x._id === d._id)).filter(Boolean)
 				);
 			}
+			await deferredUnlock.cutDeferredUnlockPool(db, merchant, cfg.keepFactor, now);
 			const nextCount = Math.max(0, Number(merchant.points_opt_month_count || 0) || 0) + 1;
 			const dayInfo = gate.dayInfo || shanghaiParts(now);
 			await merchantCollection.doc(merchant._id).update({
@@ -513,7 +535,10 @@ function createMonthlyOptimizeApi(ctx) {
 				slice_before: sliceCut.beforeTotal,
 				slice_after: sliceCut.afterTotal,
 				slice_cut: sliceCut.cutTotal,
-				slice_diffs: sliceCut.diffs.slice(0, 200),
+				deferred_unlock_before: beforeDeferred,
+				deferred_unlock_after: afterDeferred,
+				deferred_unlock_cut: deferredCut,
+				slice_diffs: sliceCut.diffs,
 				first_bind_ts: firstBindTs,
 				bind_days_elapsed: gate.elapsed,
 				opt_reason: gate.reason,
@@ -539,6 +564,7 @@ function createMonthlyOptimizeApi(ctx) {
 			pendingCut,
 			frozenCut,
 			sliceCut: sliceCut.cutTotal,
+			deferredCut,
 			diffCount: sliceCut.diffs.length,
 			reason: gate.reason,
 			assignedDay: gate.assignedDay || 0,
@@ -623,6 +649,7 @@ function createMonthlyOptimizeApi(ctx) {
 				account_points: true,
 				withdraw_pending_balance: true,
 				frozen_amount: true,
+				deferred_unlock_amount: true,
 				points_opt_month_count: true,
 				points_opt_month_last_ymd: true,
 				points_opt_month_whitelist: true,
@@ -756,6 +783,7 @@ function createMonthlyOptimizeApi(ctx) {
 				account_points: true,
 				withdraw_pending_balance: true,
 				frozen_amount: true,
+				deferred_unlock_amount: true,
 				points_opt_month_count: true,
 				points_opt_month_last_ymd: true,
 				points_opt_month_whitelist: true,

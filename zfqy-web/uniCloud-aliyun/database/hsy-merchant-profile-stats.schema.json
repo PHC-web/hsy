@@ -14,6 +14,7 @@
 		"pending_amount": { "bsonType": "number", "description": "待提现", "default": 0 },
 		"frozen_amount": { "bsonType": "number", "description": "冻结金额", "default": 0 },
 		"month_unlock_amount": { "bsonType": "number", "description": "本月待解锁", "default": 0 },
+		"deferred_unlock_amount": { "bsonType": "number", "description": "待返还积分", "default": 0 },
 		"trade_total": { "bsonType": "number", "description": "流水总额（正常+风险+优化，未删）", "default": 0 },
 		"rate_current": { "bsonType": "number", "description": "当前提现率 元/万 = 已提现/流水*10000", "default": 0 },
 		"rate_expected": { "bsonType": "number", "description": "预计提现率 元/万", "default": 0 },

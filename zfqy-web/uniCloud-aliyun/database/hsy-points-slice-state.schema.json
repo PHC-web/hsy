@@ -13,6 +13,7 @@
 		"manual_amount": { "bsonType": "number", "description": "人工覆盖；缺省表示无覆盖" },
 		"effective_amount": { "bsonType": "number", "description": "生效积分", "default": 0 },
 		"is_claimed": { "bsonType": "bool", "description": "已领取则不再优化", "default": false },
+		"moved_to_deferred_unlock": { "bsonType": "bool", "description": "月末未释放已累加进待返还积分", "default": false },
 		"opt_skip": { "bsonType": "bool", "description": "勾选后续不优化后跳过登录周自动砍", "default": false },
 		"packet_id": { "bsonType": "string", "description": "关联待领红包ID" },
 		"packet_status": { "bsonType": "string", "description": "红包状态" },

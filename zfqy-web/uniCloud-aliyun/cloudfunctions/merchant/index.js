@@ -35,6 +35,7 @@ const { promisify } = require('util');
 const gzipAsync = promisify(zlib.gzip);
 const { formatTimeMs: formatTime, shanghaiYearMonthFromTs } = require('./format-time-cn.js');
 const subsidyEngine = require('./subsidy-engine.js');
+const deferredUnlock = require('./deferred-unlock.js');
 const refundClawback = require('./refund-clawback.js');
 const redisH5 = require('./redis-h5.js');
 const { tradeMemberBucketForMerchant } = require('./trade-member-bucket.js');
@@ -1009,6 +1010,8 @@ async function listMerchants(data) {
 					recharge_total_yuan: true,
 					recharge_amount: true,
 					frozen_amount: true,
+					deferred_unlock_amount: true,
+					deferred_unlock_accrued_ym: true,
 					available_reward: true,
 					withdraw_quota_balance: true,
 					withdraw_pending_balance: true,
@@ -1028,6 +1031,17 @@ async function listMerchants(data) {
 		]);
 		const total = countRes.total;
 		const rows = res.data || [];
+		const listBiz = biz || (await getBizSettings().catch(() => null));
+		for (const item of rows) {
+			try {
+				await deferredUnlock.syncMerchantDeferredUnlock(db, item, nowTs(), {
+					claimValidDays: listBiz && listBiz.incomePacketClaimValidDays,
+					optimizeConfig: listBiz && listBiz.optimizeConfig
+				});
+			} catch (eSync) {
+				console.error('listMerchants deferred unlock sync', eSync);
+			}
+		}
 		// 已提现口径：提现记录里“已到账(arrival_status=received)”的历史累计（与 H5 已到账统计同源）
 		const [withdrawnByUid, frozenByUid, unlockByUid] = await Promise.all([
 			batchComputeReceivedWithdrawAmountForMerchants(rows),
@@ -1097,6 +1111,7 @@ async function listMerchants(data) {
 			withdrawn: toMoney(withdrawnYuan),
 			frozenAmount: toMoney(frozenYuan),
 			monthUnlockAmount: toMoney(unlockYuan),
+			deferredUnlockAmount: toMoney(item.deferred_unlock_amount || 0),
 			couponCount: item.coupon_count || 0,
 			membershipLevel: membership.level,
 			membershipOpenedAt: membership.openedAt ? formatTime(membership.openedAt) : '-',
@@ -2988,6 +3003,29 @@ async function merchantPointsMonthlyInsight(data) {
 		} catch (eLog) {
 			console.error('merchantPointsMonthlyInsight upgradeClearLogs', eLog);
 		}
+		let deferredUnlockSnap = {
+			pool: floorYuan2(merchant.deferred_unlock_amount || 0),
+			pendingReturn: 0,
+			maxDue: 0,
+			tiers: 0
+		};
+		try {
+			const latestDefer = (await getMerchantByIdOrUserId(merchant._id)) || merchant;
+			const syncDefer = await deferredUnlock.syncMerchantDeferredUnlock(db, latestDefer, now, {
+				claimValidDays: bizInsight.incomePacketClaimValidDays,
+				optimizeConfig
+			});
+			if (syncDefer) {
+				deferredUnlockSnap = {
+					pool: floorYuan2(syncDefer.pool || 0),
+					pendingReturn: floorYuan2(syncDefer.pendingReturn || 0),
+					maxDue: Number(syncDefer.maxDue || 0),
+					tiers: Number(syncDefer.tiers || 0)
+				};
+			}
+		} catch (eDefer) {
+			console.error('merchantPointsMonthlyInsight deferred unlock', eDefer);
+		}
 		return {
 			code: 0,
 			message: 'ok',
@@ -3004,7 +3042,8 @@ async function merchantPointsMonthlyInsight(data) {
 				tradeSamples,
 				history,
 				future,
-				upgradeClearLogs
+				upgradeClearLogs,
+				deferredUnlock: deferredUnlockSnap
 			}
 		};
 	} catch (e) {
@@ -11126,6 +11165,18 @@ async function h5UnbindMachine(data, event) {
 		} catch (e) {
 			console.error('h5UnbindMachine reconcile slices', e);
 		}
+		try {
+			const latest = await getMerchantByIdOrUserId(merchant._id);
+			if (latest) {
+				const bizUnbind = await getBizSettings().catch(() => null);
+				await deferredUnlock.syncMerchantDeferredUnlock(db, latest, now, {
+					claimValidDays: bizUnbind && bizUnbind.incomePacketClaimValidDays,
+					optimizeConfig: bizUnbind && bizUnbind.optimizeConfig
+				});
+			}
+		} catch (e) {
+			console.error('h5UnbindMachine deferred unlock', e);
+		}
 		await operationLogCollection.add({
 			user_id: merchantUserId,
 			user_name: merchant.wx_nickname || merchant.mobile || 'H5用户',
@@ -13218,12 +13269,19 @@ async function clearNormalMemberPointsAndFrozenOnUpgrade(merchant, ctx = {}) {
 	const sliceClear = await snapshotAndClearMerchantSliceLedgerOnUpgrade(merchantUserId, now, clearReason);
 	const packetClear = await cancelPendingIncomePacketsOnUpgrade(merchantUserId, now, clearReason);
 	const claimedPacketClear = await cancelClaimedIncomePacketsOnUpgrade(merchantUserId, now, clearReason);
+	try {
+		await deferredUnlock.clearDeferredUnlock(db, merchant, now, clearReason);
+	} catch (e) {
+		console.error('upgrade clear deferred unlock', e);
+	}
 
 	const merchantPatch = {
 		account_points: 0,
 		withdraw_pending_balance: 0,
 		pending_withdraw: 0,
 		frozen_amount: 0,
+		deferred_unlock_amount: 0,
+		deferred_unlock_accrued_ym: subsidyEngine.monthNoFromTs(now),
 		/** 清零纪元：此后无有效分片时禁止按升级前流水回填冻结/待返；H5 奖励明细也只展示此时间之后 */
 		upgrade_points_cleared_at: now,
 		update_time: now
@@ -17957,8 +18015,8 @@ async function batchComputeFutureDeferredFrozenForMerchants(merchantDocs, nowTsV
 }
 
 /**
- * 商户列表批量：「本月待解锁」= 分片账本中目标月=当前月、未领取的 effective 合计。
- * 与积分日志 liveCurrentMonthUnlockYuan 同口径；无分片账本则为 0。
+ * 商户列表批量：「本月待解锁」= 分片账本中目标月=当前月、未领取的 effective 合计
+ * + 当月未领的待返还返还红包。无分片账本则只计返还红包。
  */
 async function batchComputeCurrentMonthUnlockForMerchants(merchantDocs, nowTsVal) {
 	const unlockByUid = new Map();
@@ -17969,7 +18027,8 @@ async function batchComputeCurrentMonthUnlockForMerchants(merchantDocs, nowTsVal
 	for (const uid of uids) unlockByUid.set(uid, 0);
 	if (!uids.length) return unlockByUid;
 
-	const curYm = shanghaiYearMonthFromTs(nowTsVal || nowTs());
+	const nowVal = nowTsVal || nowTs();
+	const curYm = shanghaiYearMonthFromTs(nowVal);
 	const _ = db.command;
 	const $ = db.command.aggregate;
 	const sliceCol = db.collection('hsy-points-slice-state');
@@ -17985,6 +18044,7 @@ async function batchComputeCurrentMonthUnlockForMerchants(merchantDocs, nowTsVal
 						{ merchant_user_id: _.in(part) },
 						{ is_deleted: _.neq(true) },
 						{ is_claimed: _.neq(true) },
+						{ moved_to_deferred_unlock: _.neq(true) },
 						{ target_ym: curYm }
 					])
 				)
@@ -17996,11 +18056,20 @@ async function batchComputeCurrentMonthUnlockForMerchants(merchantDocs, nowTsVal
 			for (const r of (sumAgg && sumAgg.data) || []) {
 				const uid = String(r._id || '').trim();
 				if (!uid) continue;
-				unlockByUid.set(uid, Number(Number(r.total || 0).toFixed(2)));
+				unlockByUid.set(uid, floorYuan2(r.total || 0));
 			}
 		} catch (e) {
 			console.error('batchComputeCurrentMonthUnlockForMerchants slice', e);
 		}
+	}
+	try {
+		const returnMap = await deferredUnlock.batchSumPendingReturnAmount(db, uids, curYm, nowVal);
+		for (const uid of uids) {
+			const extra = Number(returnMap.get(uid) || 0);
+			if (extra > 0) unlockByUid.set(uid, floorYuan2((unlockByUid.get(uid) || 0) + extra));
+		}
+	} catch (e) {
+		console.error('batchComputeCurrentMonthUnlockForMerchants return packets', e);
 	}
 	return unlockByUid;
 }
@@ -18627,10 +18696,29 @@ async function h5PendingReturnPoints(data) {
 			curYm = theory.curYm;
 		}
 
+		let deferredUnlockAmount = floorYuan2(merchant.deferred_unlock_amount || 0);
+		try {
+			const bizDefer = await getBizSettings();
+			const latest = (await getMerchantByIdOrUserId(merchant._id)) || merchant;
+			const syncRet = await deferredUnlock.syncMerchantDeferredUnlock(db, latest, now, {
+				claimValidDays: bizDefer && bizDefer.incomePacketClaimValidDays,
+				optimizeConfig: bizDefer && bizDefer.optimizeConfig
+			});
+			if (syncRet && syncRet.pool != null) {
+				deferredUnlockAmount = floorYuan2(syncRet.pool);
+			} else {
+				deferredUnlockAmount = floorYuan2(latest.deferred_unlock_amount || 0);
+			}
+		} catch (eDefer) {
+			console.error('h5PendingReturnPoints deferred unlock', eDefer);
+		}
+
+		const payload = buildPendingReturnPointsPayload(buckets, curYm, { fromSlice });
+		payload.deferredUnlockAmount = deferredUnlockAmount;
 		return {
 			code: 0,
 			message: 'ok',
-			data: buildPendingReturnPointsPayload(buckets, curYm, { fromSlice })
+			data: payload
 		};
 	} catch (e) {
 		console.error('h5PendingReturnPoints failed', e);
@@ -18875,6 +18963,19 @@ async function internalTradeRefundClawback(data = {}) {
 			} catch (e) {
 				console.error('applyDueRefundClawbackTasks after clawback', e);
 			}
+			try {
+				const merchantKey = data?.merchantUserId;
+				const merchant = merchantKey ? await getMerchantByIdOrUserId(merchantKey) : null;
+				if (merchant) {
+					const bizRefund = await getBizSettings().catch(() => null);
+					await deferredUnlock.syncMerchantDeferredUnlock(db, merchant, nowTs(), {
+						claimValidDays: bizRefund && bizRefund.incomePacketClaimValidDays,
+						optimizeConfig: bizRefund && bizRefund.optimizeConfig
+					});
+				}
+			} catch (e) {
+				console.error('deferred unlock after refund clawback', e);
+			}
 		}
 		return { code: 0, message: claw.skipped ? `skipped:${claw.reason}` : 'ok', data: { claw, due } };
 	} catch (e) {
@@ -18924,6 +19025,15 @@ async function h5IncomeList(data) {
 					lookbackMonths: 6,
 					minTradeCreateTime: merchantUpgradePointsClearedAt(merchant)
 				});
+				try {
+					const latestForDefer = (await getMerchantByIdOrUserId(merchant._id)) || merchant;
+					await deferredUnlock.syncMerchantDeferredUnlock(db, latestForDefer, now, {
+						claimValidDays: biz.incomePacketClaimValidDays,
+						optimizeConfig: biz.optimizeConfig
+					});
+				} catch (eDefer) {
+					console.error('h5IncomeList deferred unlock', eDefer);
+				}
 				ranFullSync = true;
 				await redisH5.h5RedisSetJson(syncKey, { at: now }, 90);
 				if (syncRet && Number(syncRet.expiredTradeFirst || 0) > 0) {
@@ -18945,6 +19055,15 @@ async function h5IncomeList(data) {
 					}
 				} catch (eLight) {
 					console.error('expireOverduePendingPackets', eLight);
+				}
+				try {
+					const latestForDefer = (await getMerchantByIdOrUserId(merchant._id)) || merchant;
+					await deferredUnlock.syncMerchantDeferredUnlock(db, latestForDefer, now, {
+						claimValidDays: biz.incomePacketClaimValidDays,
+						optimizeConfig: biz.optimizeConfig
+					});
+				} catch (eDefer) {
+					console.error('h5IncomeList deferred unlock light', eDefer);
 				}
 			}
 		} catch (e) {
@@ -19350,6 +19469,15 @@ async function h5IncomeClaim(data) {
 		if (!merchant) return { code: 404, message: '商户不存在' };
 		const bindBlock = await assertH5MerchantMachineBound(merchant);
 		if (bindBlock) return bindBlock;
+		try {
+			const bizClaim = await getBizSettings();
+			await deferredUnlock.syncMerchantDeferredUnlock(db, merchant, nowTs(), {
+				claimValidDays: bizClaim.incomePacketClaimValidDays,
+				optimizeConfig: bizClaim.optimizeConfig
+			});
+		} catch (e) {
+			console.error('h5IncomeClaim deferred unlock', e);
+		}
 		const result = await claimPackets(merchant, [packetId]);
 		if (!result.claimedCount) {
 			return {
@@ -19375,6 +19503,15 @@ async function h5IncomeClaimAll(data) {
 		if (!merchantBound) return { code: 404, message: '商户不存在' };
 		const bindBlock = await assertH5MerchantMachineBound(merchantBound);
 		if (bindBlock) return bindBlock;
+		try {
+			const bizClaim = await getBizSettings();
+			await deferredUnlock.syncMerchantDeferredUnlock(db, merchantBound, nowTs(), {
+				claimValidDays: bizClaim.incomePacketClaimValidDays,
+				optimizeConfig: bizClaim.optimizeConfig
+			});
+		} catch (e) {
+			console.error('h5IncomeClaimAll deferred unlock', e);
+		}
 		let totalClaimedCount = 0;
 		let totalClaimedAmount = 0;
 		for (;;) {
@@ -19432,7 +19569,9 @@ async function h5Unbind(data, event) {
 			withdraw_quota_balance: 0,
 			estimated_free_quota: 0,
 			account_points: 0,
-			withdraw_pending_balance: 0
+			withdraw_pending_balance: 0,
+			deferred_unlock_amount: 0,
+			deferred_unlock_accrued_ym: subsidyEngine.monthNoFromTs(now)
 		});
 
 		const deviceIds = machines.map((x) => String(x.device_id || '')).filter(Boolean);
@@ -19462,6 +19601,7 @@ async function h5Unbind(data, event) {
 		try {
 			await snapshotAndClearMerchantSliceLedgerOnUpgrade(merchantUserId, now, 'h5_unbind_all');
 			await cancelPendingIncomePacketsOnUpgrade(merchantUserId, now, 'h5_unbind_all');
+			await deferredUnlock.clearDeferredUnlock(db, merchant, now, 'h5_unbind_all');
 		} catch (e) {
 			console.error('h5Unbind clear slices/packets', e);
 		}

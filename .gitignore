@@ -1,0 +1,5 @@
+# 根目录杂项一律不提交，只跟踪 zfqy-web/
+*
+!.gitignore
+!zfqy-web/
+!zfqy-web/**

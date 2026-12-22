@@ -49,6 +49,7 @@
 							>待提现</uni-th>
 							<uni-th align="center" width="90">冻结金额</uni-th>
 							<uni-th align="center" width="100">本月待解锁</uni-th>
+							<uni-th align="center" width="100">待返还积分</uni-th>
 							<uni-th
 								align="center"
 								width="100"
@@ -96,6 +97,7 @@
 							<uni-td align="center" class="money">{{ money(item.pendingWithdraw) }}</uni-td>
 							<uni-td align="center" class="money">{{ money(item.frozenAmount) }}</uni-td>
 							<uni-td align="center" class="money">{{ money(item.monthUnlockAmount) }}</uni-td>
+							<uni-td align="center" class="money">{{ money(item.deferredUnlockAmount) }}</uni-td>
 							<uni-td align="center" class="money">{{ money(item.tradeTotal) }}</uni-td>
 							<uni-td align="center">{{ rateText(item.rateCurrent) }}</uni-td>
 							<uni-td align="center">{{ rateText(item.rateExpected) }}</uni-td>

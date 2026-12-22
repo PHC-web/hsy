@@ -5,6 +5,7 @@
  */
 
 const subsidyEngine = require('./subsidy-engine.js');
+const deferredUnlock = require('./deferred-unlock.js');
 
 const PAYCHANNEL_LABELS = {
 	'06': '贷记卡(06)',
@@ -384,6 +385,21 @@ function createMerchantProfileApi(deps) {
 			rechargePackages = (biz && biz.rechargeRules) || null;
 		} catch (e) {}
 
+		let profileBiz = null;
+		try {
+			profileBiz = typeof getBizSettings === 'function' ? await getBizSettings() : null;
+		} catch (e) {}
+		for (const m of rows) {
+			try {
+				await deferredUnlock.syncMerchantDeferredUnlock(db, m, now, {
+					claimValidDays: profileBiz && profileBiz.incomePacketClaimValidDays,
+					optimizeConfig: profileBiz && profileBiz.optimizeConfig
+				});
+			} catch (e) {
+				console.error('refreshProfileChunk deferred unlock', e);
+			}
+		}
+
 		const [withdrawnByUid, frozenByUid, unlockByUid, deviceMeta] = await Promise.all([
 			batchComputeReceivedWithdrawAmountForMerchants(rows),
 			batchComputeFutureDeferredFrozenForMerchants(rows, now),
@@ -436,6 +452,7 @@ function createMerchantProfileApi(deps) {
 				frozenByUid.has(uid) ? frozenByUid.get(uid) : Number(m.frozen_amount || 0)
 			);
 			const monthUnlock = round2(unlockByUid.get(uid) || 0);
+			const deferredUnlockAmt = round2(m.deferred_unlock_amount || 0);
 			const rateCurrent = ratePerWan(withdrawn, tradeTotal);
 			const rateExpected = ratePerWan(withdrawn + pending + frozen + monthUnlock, tradeTotal);
 
@@ -453,6 +470,7 @@ function createMerchantProfileApi(deps) {
 				pending_amount: pending,
 				frozen_amount: frozen,
 				month_unlock_amount: monthUnlock,
+				deferred_unlock_amount: deferredUnlockAmt,
 				trade_total: tradeTotal,
 				rate_current: rateCurrent,
 				rate_expected: rateExpected,
@@ -508,6 +526,9 @@ function createMerchantProfileApi(deps) {
 				account_points: true,
 				withdraw_pending_balance: true,
 				frozen_amount: true,
+				deferred_unlock_amount: true,
+				deferred_unlock_accrued_ym: true,
+				upgrade_points_cleared_at: true,
 				membership_name: true,
 				member_tier: true,
 				membership_tier: true,
@@ -666,6 +687,7 @@ function createMerchantProfileApi(deps) {
 				pendingWithdraw: round2(row.pending_amount),
 				frozenAmount: round2(row.frozen_amount),
 				monthUnlockAmount: round2(row.month_unlock_amount),
+				deferredUnlockAmount: round2(row.deferred_unlock_amount),
 				tradeTotal: round2(row.trade_total),
 				rateCurrent: round2(row.rate_current),
 				rateExpected: round2(row.rate_expected),
