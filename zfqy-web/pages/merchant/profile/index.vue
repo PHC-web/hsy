@@ -6,18 +6,116 @@
 		<view class="uni-container">
 			<view class="page-toolbar">
 				<view class="toolbar-copy">
-					<view class="hint">
+					<view class="hint" v-if="activeTab === 'overview'">
+						仅统计「首次绑定机具满 5 天」且「总流水 &gt; 1000」的商户。登录统计使用商户最近登录时间；提现统计使用画像汇总表的已提现到账金额，每天北京时间 17:00 刷新。
+					</view>
+					<view class="hint" v-else>
 						仅统计「首次绑定机具满 5 天」且「总流水 &gt; 1000」的商户。数据来自汇总表，每天北京时间 17:00 自动刷新；列表按索引排序/检索。提现率单位：元/万。
-						平均登录间隔：有登录日记录时按自然日去重算平均间隔；尚无记录时显示「最近登录距今天数」。点击行可打开详情画像。
+						平均登录间隔：按登录自然日去重后，只统计相邻两次登录之间的间隔，不含最后一次登录到今天。不足两个登录日时显示「-」。点击行可打开详情画像。
 					</view>
 					<view v-if="taskHint" class="hint">{{ taskHint }}</view>
 				</view>
 				<view class="toolbar-actions">
-					<button size="mini" :disabled="loading || refreshing" @click="loadList">刷新</button>
+					<button size="mini" :disabled="loading || overviewLoading || refreshing" @click="refreshCurrentTab">刷新</button>
 					<button size="mini" type="warn" :loading="refreshing" @click="runRefresh">立即重算画像</button>
 				</view>
 			</view>
-			<view class="table-container-wrapper admin-table-slot">
+			<view class="tab-bar">
+				<text
+					:class="['tab-item', activeTab === 'overview' ? 'tab-active' : '']"
+					@click="switchTab('overview')"
+				>总览</text>
+				<text
+					:class="['tab-item', activeTab === 'detail' ? 'tab-active' : '']"
+					@click="switchTab('detail')"
+				>详细画像</text>
+			</view>
+			<view v-if="activeTab === 'overview'" class="overview-wrap">
+				<view v-if="overviewLoading && !(overview.loginItems && overview.loginItems.length)" class="overview-empty">统计加载中…</view>
+				<view v-else-if="!(overview.loginItems && overview.loginItems.length)" class="overview-empty">暂无总览数据</view>
+				<template v-else>
+					<view class="kpi-row">
+						<view class="kpi-card">
+							<view class="kpi-label">画像商户</view>
+							<view class="kpi-value">{{ overview.loginTotal || 0 }}</view>
+							<view class="kpi-sub">统计日 {{ overview.todayYmd || '-' }}</view>
+						</view>
+						<view class="kpi-card kpi-card--blue">
+							<view class="kpi-label">已提现会员</view>
+							<view class="kpi-value">{{ withdrawActiveCount }}</view>
+							<view class="kpi-sub">会员人数 {{ overview.memberWithdrawTotal || 0 }} 人</view>
+						</view>
+					</view>
+
+					<view class="overview-card">
+						<view class="overview-head">
+							<view class="overview-title">登录情况</view>
+							<view class="hint">按最近登录自然日统计，占比以画像商户总数为分母</view>
+						</view>
+						<view v-if="loginExclusiveItems.length" class="login-stack" :title="'登录构成'">
+							<view
+								v-for="item in loginExclusiveItems"
+								:key="'stack-' + item.key"
+								:class="['login-stack-seg', 'tone-' + item.key]"
+								:style="{ width: barWidth(item.ratio) }"
+							/>
+						</view>
+						<view v-if="loginExclusiveItems.length" class="login-legend">
+							<text v-for="item in loginExclusiveItems" :key="'lg-' + item.key" class="login-legend-item">
+								<text :class="['legend-dot', 'tone-' + item.key]" />{{ item.label }}
+							</text>
+						</view>
+						<view class="login-grid">
+							<view
+								v-for="item in loginExclusiveItems"
+								:key="item.key"
+								:class="['login-tile', 'tone-' + item.key]"
+							>
+								<view class="login-tile-label">{{ item.label }}</view>
+								<view class="login-tile-value">{{ item.count }}<text class="login-tile-unit">人</text></view>
+								<view class="login-tile-ratio">{{ ratioText(item.ratio) }}</view>
+								<view class="login-tile-hint">{{ item.hint }}</view>
+							</view>
+						</view>
+						<view v-if="!overviewLoading && !loginExclusiveItems.length" class="overview-empty">暂无登录统计</view>
+					</view>
+
+					<view class="overview-card">
+						<view class="overview-head">
+							<view class="overview-title">提现分布</view>
+							<view class="hint">不含普通会员，按已提现到账金额分档</view>
+						</view>
+						<view class="withdraw-split">
+							<view class="withdraw-split-item">
+								<view class="withdraw-split-label">有提现</view>
+								<view class="withdraw-split-value">{{ withdrawActiveCount }}</view>
+								<view class="withdraw-split-sub">{{ ratioText(withdrawActiveRatio) }}</view>
+							</view>
+							<view class="withdraw-split-item withdraw-split-item--muted">
+								<view class="withdraw-split-label">提现 0</view>
+								<view class="withdraw-split-value">{{ withdrawZeroCount }}</view>
+								<view class="withdraw-split-sub">{{ ratioText(withdrawZeroRatio) }}</view>
+							</view>
+						</view>
+						<view class="bar-list">
+							<view v-for="item in overview.withdrawItems" :key="item.key" class="bar-row">
+								<text class="bar-label">{{ item.label }}</text>
+								<view class="bar-track">
+									<view
+										:class="['bar-fill', item.key === '0' ? 'bar-fill--muted' : '']"
+										:style="{ width: barWidth(item.ratio, item.count) }"
+									/>
+								</view>
+								<text class="bar-count">{{ item.count }}</text>
+								<text class="bar-ratio">{{ ratioText(item.ratio) }}</text>
+							</view>
+						</view>
+						<view v-if="overviewLoading" class="overview-empty">统计加载中…</view>
+						<view v-else-if="!(overview.withdrawItems && overview.withdrawItems.length)" class="overview-empty">暂无提现统计</view>
+					</view>
+				</template>
+			</view>
+			<view v-if="activeTab === 'detail'" class="table-container-wrapper admin-table-slot">
 				<view class="table-container">
 					<uni-table border stripe :loading="loading" empty-text="暂无画像数据，请先点「立即重算画像」或等夜间任务">
 						<uni-tr>
@@ -110,7 +208,7 @@
 					</uni-table>
 				</view>
 			</view>
-			<view class="uni-pagination-box">
+			<view v-if="activeTab === 'detail'" class="uni-pagination-box">
 				<uni-pagination
 					show-icon
 					show-page-size
@@ -190,7 +288,16 @@ export default {
 	data() {
 		return {
 			loading: false,
+			overviewLoading: false,
 			refreshing: false,
+			activeTab: 'overview',
+			overview: {
+				todayYmd: '',
+				loginTotal: 0,
+				memberWithdrawTotal: 0,
+				loginItems: [],
+				withdrawItems: []
+			},
 			defaultAvatar: DEFAULT_AVATAR,
 			list: [],
 			pageInfo: { currentPage: 1, pageSize: 20, total: 0 },
@@ -214,8 +321,30 @@ export default {
 			}
 		};
 	},
+	computed: {
+		loginExclusiveItems() {
+			return (this.overview.loginItems || []).filter((item) => item && item.key);
+		},
+		withdrawZeroItem() {
+			return (this.overview.withdrawItems || []).find((item) => item && item.key === '0') || null;
+		},
+		withdrawZeroCount() {
+			return Number((this.withdrawZeroItem && this.withdrawZeroItem.count) || 0);
+		},
+		withdrawZeroRatio() {
+			return Number((this.withdrawZeroItem && this.withdrawZeroItem.ratio) || 0);
+		},
+		withdrawActiveCount() {
+			return Math.max(0, Number(this.overview.memberWithdrawTotal || 0) - this.withdrawZeroCount);
+		},
+		withdrawActiveRatio() {
+			const total = Number(this.overview.memberWithdrawTotal || 0);
+			if (!(total > 0)) return 0;
+			return Math.round((this.withdrawActiveCount / total) * 10000) / 100;
+		}
+	},
 	mounted() {
-		this.loadList();
+		this.loadOverview();
 	},
 	beforeDestroy() {
 		this.disposeEcharts();
@@ -237,6 +366,50 @@ export default {
 			if (!Number.isFinite(n)) return '-';
 			if (n === 0) return '0 天';
 			return `${Number(n.toFixed(1))} 天`;
+		},
+		ratioText(v) {
+			const n = Number(v);
+			if (!Number.isFinite(n)) return '0.00%';
+			return `${n.toFixed(2)}%`;
+		},
+		barWidth(ratio, count) {
+			const n = Number(ratio);
+			if (Number(count) > 0 && (!(n > 0) || n < 1.2)) return '1.2%';
+			if (!Number.isFinite(n) || n <= 0) return '0%';
+			return `${Math.min(100, n)}%`;
+		},
+		switchTab(tab) {
+			const next = tab === 'detail' ? 'detail' : 'overview';
+			if (this.activeTab === next) return;
+			this.activeTab = next;
+			if (next === 'overview') this.loadOverview();
+			else this.loadList();
+		},
+		refreshCurrentTab() {
+			if (this.activeTab === 'overview') return this.loadOverview();
+			return this.loadList();
+		},
+		async loadOverview() {
+			this.overviewLoading = true;
+			try {
+				const res = await this.$request('merchantProfileOverview', {}, { functionName: 'merchant' });
+				if (res.code !== 0) {
+					uni.showToast({ title: res.message || '总览加载失败', icon: 'none' });
+					return;
+				}
+				const d = res.data || {};
+				this.overview = {
+					todayYmd: d.todayYmd || '',
+					loginTotal: Number(d.loginTotal || 0),
+					memberWithdrawTotal: Number(d.memberWithdrawTotal || 0),
+					loginItems: Array.isArray(d.loginItems) ? d.loginItems : [],
+					withdrawItems: Array.isArray(d.withdrawItems) ? d.withdrawItems : []
+				};
+			} catch (e) {
+				uni.showToast({ title: '总览加载失败', icon: 'none' });
+			} finally {
+				this.overviewLoading = false;
+			}
 		},
 		previewImg(src) {
 			if (!src) return;
@@ -340,7 +513,8 @@ export default {
 						break;
 					}
 				}
-				await this.loadList();
+				if (this.activeTab === 'overview') await this.loadOverview();
+				else await this.loadList();
 			} finally {
 				this.refreshing = false;
 			}
@@ -588,6 +762,242 @@ export default {
 	justify-content: space-between;
 	gap: 16px;
 	margin-bottom: 12px;
+}
+.tab-bar {
+	display: flex;
+	gap: 8px;
+	margin-bottom: 12px;
+}
+.tab-item {
+	padding: 6px 14px;
+	border-radius: 6px;
+	background: #f4f4f5;
+	color: #606266;
+	font-size: 13px;
+	cursor: pointer;
+}
+.tab-item.tab-active {
+	background: #2979ff;
+	color: #fff;
+}
+.overview-wrap {
+	display: flex;
+	flex-direction: column;
+	gap: 14px;
+}
+.kpi-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.kpi-card {
+	flex: 1 1 160px;
+	background: #fff;
+	border: 1px solid #eef2f7;
+	border-radius: 10px;
+	padding: 12px 14px;
+	border-top: 3px solid #94a3b8;
+}
+.kpi-card--green { border-top-color: #16a34a; }
+.kpi-card--amber { border-top-color: #d97706; }
+.kpi-card--blue { border-top-color: #2979ff; }
+.kpi-label {
+	font-size: 12px;
+	color: #909399;
+}
+.kpi-value {
+	margin-top: 4px;
+	font-size: 24px;
+	font-weight: 650;
+	color: #303133;
+	font-variant-numeric: tabular-nums;
+	line-height: 1.2;
+}
+.kpi-sub {
+	margin-top: 4px;
+	font-size: 12px;
+	color: #606266;
+}
+.overview-card {
+	border: 1px solid #eef2f7;
+	border-radius: 10px;
+	padding: 14px 16px 12px;
+	background: #fff;
+}
+.overview-head {
+	margin-bottom: 12px;
+}
+.overview-title {
+	font-size: 15px;
+	font-weight: 600;
+	color: #303133;
+	margin-bottom: 4px;
+}
+.login-stack {
+	display: flex;
+	height: 12px;
+	border-radius: 999px;
+	overflow: hidden;
+	background: #f2f3f5;
+}
+.login-stack-seg {
+	height: 100%;
+	min-width: 0;
+}
+.login-legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px 14px;
+	margin: 8px 0 12px;
+}
+.login-legend-item {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	font-size: 12px;
+	color: #606266;
+}
+.legend-dot {
+	width: 8px;
+	height: 8px;
+	border-radius: 50%;
+	display: inline-block;
+}
+.login-grid {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 10px;
+}
+.login-tile {
+	flex: 1 1 180px;
+	border-radius: 8px;
+	padding: 12px;
+	background: #f8fafc;
+	border: 1px solid #eef2f7;
+}
+.login-tile-label {
+	font-size: 13px;
+	color: #606266;
+}
+.login-tile-value {
+	margin-top: 6px;
+	font-size: 22px;
+	font-weight: 650;
+	color: #303133;
+	font-variant-numeric: tabular-nums;
+}
+.login-tile-unit {
+	margin-left: 2px;
+	font-size: 12px;
+	font-weight: 400;
+	color: #909399;
+}
+.login-tile-ratio {
+	margin-top: 2px;
+	font-size: 13px;
+	color: #2979ff;
+	font-variant-numeric: tabular-nums;
+}
+.login-tile-hint {
+	margin-top: 6px;
+	font-size: 12px;
+	color: #909399;
+	line-height: 1.4;
+}
+.legend-dot.tone-daily,
+.login-stack-seg.tone-daily { background: #16a34a; }
+.legend-dot.tone-d2_3,
+.login-stack-seg.tone-d2_3 { background: #2979ff; }
+.legend-dot.tone-d4_7,
+.login-stack-seg.tone-d4_7 { background: #d97706; }
+.legend-dot.tone-d7plus,
+.login-stack-seg.tone-d7plus { background: #e11d48; }
+.legend-dot.tone-monthPlus,
+.login-stack-seg.tone-monthPlus { background: #64748b; }
+.login-tile.tone-daily { background: #f0fdf4; border-color: #dcfce7; }
+.login-tile.tone-d2_3 { background: #eff6ff; border-color: #dbeafe; }
+.login-tile.tone-d4_7 { background: #fffbeb; border-color: #fde68a; }
+.login-tile.tone-d7plus { background: #fff1f2; border-color: #fecdd3; }
+.login-tile.tone-monthPlus { background: #f8fafc; border-color: #e2e8f0; }
+.withdraw-split {
+	display: flex;
+	gap: 10px;
+	margin-bottom: 12px;
+}
+.withdraw-split-item {
+	flex: 1;
+	border-radius: 8px;
+	padding: 10px 12px;
+	background: #eff6ff;
+	border: 1px solid #dbeafe;
+}
+.withdraw-split-item--muted {
+	background: #f8fafc;
+	border-color: #eef2f7;
+}
+.withdraw-split-label {
+	font-size: 12px;
+	color: #909399;
+}
+.withdraw-split-value {
+	margin-top: 4px;
+	font-size: 22px;
+	font-weight: 650;
+	color: #303133;
+	font-variant-numeric: tabular-nums;
+}
+.withdraw-split-sub {
+	margin-top: 2px;
+	font-size: 12px;
+	color: #606266;
+}
+.bar-list {
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+}
+.bar-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+}
+.bar-label {
+	flex: 0 0 132px;
+	font-size: 12px;
+	color: #606266;
+}
+.bar-track {
+	flex: 1;
+	height: 10px;
+	border-radius: 999px;
+	background: #f2f3f5;
+	overflow: hidden;
+}
+.bar-fill {
+	height: 100%;
+	border-radius: 999px;
+	background: #2979ff;
+}
+.bar-fill--muted {
+	background: #94a3b8;
+}
+.bar-count,
+.bar-ratio {
+	flex: 0 0 64px;
+	text-align: right;
+	font-size: 12px;
+	color: #303133;
+	font-variant-numeric: tabular-nums;
+}
+.bar-ratio {
+	flex-basis: 68px;
+	color: #606266;
+}
+.overview-empty {
+	padding: 18px 0;
+	text-align: center;
+	color: #909399;
+	font-size: 13px;
 }
 .toolbar-copy {
 	flex: 1;

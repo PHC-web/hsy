@@ -5,7 +5,7 @@ const debugOptions = config.navBar.debug
 const db = uniCloud.database()
 
 export function request (action, params, options) {
-	const {objectName, functionName, showModal, ...objectOptions} = Object.assign({
+	const {objectName, functionName, showModal, timeout, ...objectOptions} = Object.assign({
 		objectName: 'uni-id-co',
 		functionName: '',
 		showModal: false,
@@ -19,13 +19,16 @@ export function request (action, params, options) {
 	// 兼容 云函数 与 云对象 请求，默认为云对象
 	let call
 	if (functionName) {
-		call = uniCloud.callFunction({
+		const callPayload = {
 			name: functionName,
 			data: {
 				action,
 				params
 			}
-		})
+		}
+		const timeoutMs = Number(timeout)
+		if (Number.isFinite(timeoutMs) && timeoutMs > 0) callPayload.timeout = timeoutMs
+		call = uniCloud.callFunction(callPayload)
 	} else {
 		const uniCloudObject = uniCloud.importObject(objectName, objectOptions)
 		call = uniCloudObject[action](params)

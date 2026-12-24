@@ -4,6 +4,7 @@
 // 阿里云定时触发器（控制台粘贴整段）：["cron:0 */15 * * * *"]
 // 超时建议 ≥ 300s；写入 merchant：preview / summary / withdrawTop / pendingFrozen / withdrawRate
 // trend 仅从按天落库轻量拼装，不再实时扫交易大表。
+// 资金汇总逐机具聚合较慢：summary 单独调用，并把 callFunction 超时拉到接近阿里云上限。
 
 async function callMerchant(action, data = {}) {
 	const res = await uniCloud.callFunction({
@@ -12,7 +13,8 @@ async function callMerchant(action, data = {}) {
 			action,
 			data,
 			uid: 'cron-admin-home-cache'
-		}
+		},
+		timeout: 118000
 	});
 	return res.result || res;
 }
@@ -31,20 +33,30 @@ exports.main = async (event) => {
 	};
 
 	try {
-		const base = await callMerchant('adminHomeCacheRefresh', {
-			parts: ['preview', 'summary', 'withdrawTop', 'pendingFrozen']
+		const preview = await callMerchant('adminHomeCacheRefresh', {
+			parts: ['preview']
 		});
-		if (!base || base.code !== 0) {
-			return {
-				code: (base && base.code) || 500,
-				message: (base && base.message) || '预览/汇总/提现TOP/待提现冻结刷新失败',
-				data: summary
-			};
+		summary.preview = !!(preview && preview.code === 0 && preview.data && preview.data.preview);
+		if (!summary.preview) {
+			console.error('[admin-home-cache-cron] preview fail', preview && preview.message);
 		}
-		summary.preview = !!(base.data && base.data.preview);
-		summary.summary = !!(base.data && base.data.summary);
-		summary.withdrawTop = !!(base.data && base.data.withdrawTop);
-		summary.pendingFrozen = !!(base.data && base.data.pendingFrozen);
+
+		const sum = await callMerchant('adminHomeCacheRefresh', {
+			parts: ['summary']
+		});
+		summary.summary = !!(sum && sum.code === 0 && sum.data && sum.data.summary);
+		if (!summary.summary) {
+			console.error('[admin-home-cache-cron] summary fail', sum && sum.message);
+		}
+
+		const rest = await callMerchant('adminHomeCacheRefresh', {
+			parts: ['withdrawTop', 'pendingFrozen']
+		});
+		summary.withdrawTop = !!(rest && rest.code === 0 && rest.data && rest.data.withdrawTop);
+		summary.pendingFrozen = !!(rest && rest.code === 0 && rest.data && rest.data.pendingFrozen);
+		if (!summary.withdrawTop || !summary.pendingFrozen) {
+			console.error('[admin-home-cache-cron] withdrawTop/pendingFrozen fail', rest && rest.message);
+		}
 
 		const wr = await callMerchant('adminHomeCacheRefresh', {
 			parts: ['withdrawRate']

@@ -97,6 +97,55 @@ function createMerchantProfileApi(deps) {
 		return Math.floor((y - x) / 86400000);
 	}
 
+	function shiftYmd(ymd, deltaDays) {
+		const ts = ymdToMs(ymd);
+		if (!(ts > 0)) return '';
+		return shanghaiYmd(ts + Number(deltaDays || 0) * 86400000);
+	}
+
+	function shiftCalendarMonthsYmd(ymd, deltaMonths) {
+		const m = String(ymd || '').match(/^(\d{4})-(\d{2})-(\d{2})/);
+		if (!m) return '';
+		let y = Number(m[1]);
+		let mo = Number(m[2]);
+		const d = Number(m[3]);
+		mo += Number(deltaMonths) || 0;
+		while (mo > 12) {
+			mo -= 12;
+			y += 1;
+		}
+		while (mo < 1) {
+			mo += 12;
+			y -= 1;
+		}
+		const lastDay = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+		const day = Math.min(d, lastDay);
+		return `${y}-${String(mo).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+	}
+
+	function ratioOf(count, total) {
+		const t = Number(total) || 0;
+		if (!(t > 0)) return 0;
+		return Math.round(((Number(count) || 0) / t) * 10000) / 100;
+	}
+
+	function withdrawBucketKey(amount) {
+		const n = Number(amount) || 0;
+		if (!(n > 0)) return '0';
+		if (n <= 100) return '1_100';
+		if (n <= 200) return '101_200';
+		if (n <= 300) return '201_300';
+		if (n <= 400) return '301_400';
+		if (n <= 500) return '401_500';
+		if (n <= 600) return '501_600';
+		if (n <= 800) return '601_800';
+		if (n <= 1000) return '801_1000';
+		if (n <= 3000) return '1001_3000';
+		if (n <= 5000) return '3001_5000';
+		if (n <= 10000) return '5001_10000';
+		return 'gt_10000';
+	}
+
 	/** 展示用两位小数：一律向下截断（禁止 toFixed 四舍五入抬高） */
 	function round2(n) {
 		return floorYuan2(n);
@@ -189,18 +238,46 @@ function createMerchantProfileApi(deps) {
 		return ymds;
 	}
 
-	function calcAvgLoginIntervalDays(ymds, loginTs, now = Date.now()) {
-		const list = Array.isArray(ymds) ? ymds.filter(Boolean) : [];
-		if (list.length >= 2) {
-			let sum = 0;
-			for (let i = 1; i < list.length; i += 1) {
-				sum += calendarDaysBetweenYmd(list[i - 1], list[i]);
-			}
-			return round2(sum / (list.length - 1));
+	function calcAvgLoginIntervalDays(ymds) {
+		const list = [...new Set((Array.isArray(ymds) ? ymds : []).map((x) => String(x || '').trim()).filter(Boolean))].sort();
+		if (list.length < 2) return null;
+		let sum = 0;
+		for (let i = 1; i < list.length; i += 1) {
+			sum += calendarDaysBetweenYmd(list[i - 1], list[i]);
 		}
-		const lt = Number(loginTs) || 0;
-		if (!(lt > 0)) return null;
-		return calendarDaysBetweenYmd(shanghaiYmd(lt), shanghaiYmd(now));
+		return round2(sum / (list.length - 1));
+	}
+
+	async function loadLoginDayYmdsMap(uids) {
+		const map = new Map();
+		const ids = [...new Set((uids || []).map((x) => String(x || '').trim()).filter(Boolean))];
+		for (let i = 0; i < ids.length; i += 50) {
+			const chunk = ids.slice(i, i + 50);
+			let skip = 0;
+			for (;;) {
+				const r = await loginDayCol
+					.where({ merchant_user_id: _.in(chunk) })
+					.field({ merchant_user_id: true, day_ymd: true })
+					.skip(skip)
+					.limit(LOGIN_DAY_PAGE)
+					.get();
+				const rows = r.data || [];
+				for (const row of rows) {
+					const uid = String(row.merchant_user_id || '').trim();
+					const ymd = safeText(row.day_ymd, 16);
+					if (!uid || !ymd) continue;
+					if (!map.has(uid)) map.set(uid, []);
+					map.get(uid).push(ymd);
+				}
+				if (rows.length < LOGIN_DAY_PAGE) break;
+				skip += LOGIN_DAY_PAGE;
+				if (skip > 20000) break;
+			}
+		}
+		for (const [uid, arr] of map.entries()) {
+			map.set(uid, [...new Set(arr)].sort());
+		}
+		return map;
 	}
 
 	async function loadDeviceIdsMap(merchantDocs) {
@@ -457,7 +534,7 @@ function createMerchantProfileApi(deps) {
 			const rateExpected = ratePerWan(withdrawn + pending + frozen + monthUnlock, tradeTotal);
 
 			const ymds = await loadLoginDayYmds(uid);
-			const avgInterval = calcAvgLoginIntervalDays(ymds, m.login_time, now);
+			const avgInterval = calcAvgLoginIntervalDays(ymds);
 
 			docs.push({
 				merchant_doc_id: docId,
@@ -623,6 +700,191 @@ function createMerchantProfileApi(deps) {
 		}
 	}
 
+	async function loadAllProfileStatRows() {
+		const pageSize = 500;
+		const rows = [];
+		let lastId = '';
+		for (;;) {
+			let query = profileCol;
+			if (lastId) query = query.where({ _id: _.gt(lastId) });
+			const res = await query
+				.field({
+					_id: true,
+					merchant_user_id: true,
+					merchant_doc_id: true,
+					membership_level: true,
+					withdrawn_amount: true,
+					login_time: true
+				})
+				.orderBy('_id', 'asc')
+				.limit(pageSize)
+				.get();
+			const batch = res.data || [];
+			if (!batch.length) break;
+			for (const row of batch) rows.push(row);
+			lastId = String(batch[batch.length - 1]._id || '');
+			if (!lastId || batch.length < pageSize) break;
+		}
+		return rows;
+	}
+
+	async function loadLiveLoginTimeMap(uids) {
+		const map = new Map();
+		const ids = [...new Set((uids || []).map((x) => String(x || '').trim()).filter(Boolean))];
+		for (let i = 0; i < ids.length; i += 100) {
+			const chunk = ids.slice(i, i + 100);
+			const res = await merchantCollection
+				.where(_.or([{ user_id: _.in(chunk) }, { _id: _.in(chunk) }]))
+				.field({ _id: true, user_id: true, login_time: true })
+				.limit(200)
+				.get();
+			for (const m of res.data || []) {
+				const ts = Number(m.login_time || 0) || 0;
+				if (m.user_id) map.set(String(m.user_id), ts);
+				if (m._id) map.set(String(m._id), ts);
+			}
+		}
+		return map;
+	}
+
+	async function merchantProfileOverview() {
+		try {
+		const now = nowTs();
+		const todayYmd = shanghaiYmd(now);
+		const rows = await loadAllProfileStatRows();
+		const loginMap = await loadLiveLoginTimeMap(
+			rows.map((r) => r.merchant_user_id || r.merchant_doc_id)
+		);
+
+		const loginBuckets = {
+			daily: 0,
+			d2_3: 0,
+			d4_7: 0,
+			d7plus: 0,
+			monthPlus: 0
+		};
+		const withdrawBuckets = {
+			gt_10000: 0,
+			'5001_10000': 0,
+			'3001_5000': 0,
+			'1001_3000': 0,
+			'801_1000': 0,
+			'601_800': 0,
+			'501_600': 0,
+			'401_500': 0,
+			'301_400': 0,
+			'201_300': 0,
+			'101_200': 0,
+			'1_100': 0,
+			'0': 0
+		};
+		let memberWithdrawTotal = 0;
+
+		for (const row of rows) {
+			const uid = String(row.merchant_user_id || row.merchant_doc_id || '');
+			const liveLogin = loginMap.has(uid) ? loginMap.get(uid) : Number(row.login_time || 0) || 0;
+			const loginTs = Number(liveLogin || 0) || 0;
+			if (!(loginTs > 0)) {
+				loginBuckets.monthPlus += 1;
+			} else {
+				const loginYmd = shanghaiYmd(loginTs);
+				const idleDays = Math.max(0, calendarDaysBetweenYmd(loginYmd, todayYmd));
+				if (idleDays <= 1) loginBuckets.daily += 1;
+				else if (idleDays <= 3) loginBuckets.d2_3 += 1;
+				else if (idleDays <= 7) loginBuckets.d4_7 += 1;
+				else if (idleDays <= 30) loginBuckets.d7plus += 1;
+				else loginBuckets.monthPlus += 1;
+			}
+
+			const level = String(row.membership_level || '普通会员').trim() || '普通会员';
+			if (level === '普通会员') continue;
+			memberWithdrawTotal += 1;
+			const key = withdrawBucketKey(row.withdrawn_amount);
+			withdrawBuckets[key] = (withdrawBuckets[key] || 0) + 1;
+		}
+
+		const loginTotal = rows.length;
+		const loginItems = [
+			{
+				key: 'daily',
+				label: '每天登录',
+				hint: `${shiftYmd(todayYmd, -1)}、${todayYmd} 登录过`,
+				count: loginBuckets.daily
+			},
+			{
+				key: 'd2_3',
+				label: '2～3 天未登录',
+				hint: `${shiftYmd(todayYmd, -3)}、${shiftYmd(todayYmd, -2)} 登录过`,
+				count: loginBuckets.d2_3
+			},
+			{
+				key: 'd4_7',
+				label: '4～7 天未登录',
+				hint: `${shiftYmd(todayYmd, -7)}、${shiftYmd(todayYmd, -6)}、${shiftYmd(todayYmd, -5)}、${shiftYmd(todayYmd, -4)} 登录过`,
+				count: loginBuckets.d4_7
+			},
+			{
+				key: 'd7plus',
+				label: '7～30 天未登录',
+				hint: `${shiftYmd(todayYmd, -30)}～${shiftYmd(todayYmd, -8)} 登录过`,
+				count: loginBuckets.d7plus
+			},
+			{
+				key: 'monthPlus',
+				label: '1 个月以上未登录',
+				hint: `${shiftYmd(todayYmd, -31)} 及更早登录过，或无登录记录`,
+				count: loginBuckets.monthPlus
+			}
+		].map((item) =>
+			Object.assign({}, item, {
+				ratio: ratioOf(item.count, loginTotal),
+				total: loginTotal
+			})
+		);
+
+		const withdrawDefs = [
+			{ key: 'gt_10000', label: '提现超过 1 万' },
+			{ key: '5001_10000', label: '提现 5001～10000' },
+			{ key: '3001_5000', label: '提现 3001～5000' },
+			{ key: '1001_3000', label: '提现 1001～3000' },
+			{ key: '801_1000', label: '提现 801～1000' },
+			{ key: '601_800', label: '提现 601～800' },
+			{ key: '501_600', label: '提现 501～600' },
+			{ key: '401_500', label: '提现 401～500' },
+			{ key: '301_400', label: '提现 301～400' },
+			{ key: '201_300', label: '提现 201～300' },
+			{ key: '101_200', label: '提现 101～200' },
+			{ key: '1_100', label: '提现 1～100' },
+			{ key: '0', label: '提现 0' }
+		];
+		const withdrawItems = withdrawDefs.map((item) => {
+			const count = withdrawBuckets[item.key] || 0;
+			return {
+				key: item.key,
+				label: item.label,
+				count,
+				ratio: ratioOf(count, memberWithdrawTotal),
+				total: memberWithdrawTotal
+			};
+		});
+
+		return {
+			code: 0,
+			message: 'ok',
+			data: {
+				todayYmd,
+				loginTotal,
+				memberWithdrawTotal,
+				loginItems,
+				withdrawItems
+			}
+		};
+		} catch (e) {
+			console.error('merchantProfileOverview', e);
+			return { code: 500, message: '画像总览统计失败' };
+		}
+	}
+
 	async function merchantProfileList(data = {}) {
 		const page = Math.max(1, Number(data.page) || 1);
 		const pageSize = Math.min(100, Math.max(1, Number(data.pageSize) || 20));
@@ -674,8 +936,22 @@ function createMerchantProfileApi(deps) {
 			.limit(pageSize)
 			.get();
 
+		let loginDayMap = new Map();
+		let loginDaysLoaded = false;
+		try {
+			loginDayMap = await loadLoginDayYmdsMap(
+				(listRes.data || []).map((row) => row.merchant_user_id || row.merchant_doc_id)
+			);
+			loginDaysLoaded = true;
+		} catch (e) {
+			console.error('merchantProfileList login days', e);
+		}
+
 		const list = (listRes.data || []).map((row) => {
-			const avg = row.login_avg_interval_days;
+			const uid = String(row.merchant_user_id || row.merchant_doc_id || '');
+			const avg = loginDaysLoaded
+				? calcAvgLoginIntervalDays(loginDayMap.get(uid) || [])
+				: row.login_avg_interval_days;
 			return {
 				id: row.merchant_doc_id || row._id,
 				userId: row.merchant_user_id,
@@ -1026,6 +1302,7 @@ function createMerchantProfileApi(deps) {
 	return {
 		recordMerchantLoginDay,
 		merchantProfileList,
+		merchantProfileOverview,
 		merchantProfileDetail,
 		merchantProfileRefreshRun,
 		refreshProfileChunk

@@ -1,0 +1,19 @@
+{
+	"name": "points-opt-wl-clear-cron",
+	"version": "1.0.0",
+	"description": "每天 03:00：清除连续未登录已满配置天数的登录周/月度优化白名单",
+	"main": "index.js",
+	"dependencies": {},
+	"cloudfunction-config": {
+		"concurrency": 1,
+		"memorySize": 512,
+		"timeout": 300,
+		"triggers": [
+			{
+				"name": "pointsOptWlClearDaily",
+				"type": "timer",
+				"config": "0 0 3 * * * *"
+			}
+		]
+	}
+}

@@ -574,6 +574,24 @@
 				</view>
 			</view>
 
+			<view class="card">
+				<view class="card-title">3）优化白名单自动清除</view>
+				<text class="card-tip">
+					登录周优化白名单、月度优化白名单各自独立。每天北京时间 03:00 检查一次：连续未登录已满下方天数的商户，自动移出对应白名单；期间重新登录则重新起算。无登录记录时按注册时间计算。
+				</text>
+				<view class="form-grid" style="margin-top: 12px">
+					<view class="field">
+						<text class="label">连续未登录天数</text>
+						<uni-easyinput
+							v-model="form.pointsOptimizeWhitelistIdleDays"
+							type="number"
+							placeholder="默认 3"
+						/>
+						<text class="field-hint">默认 3 天。按最近登录起连续满 N×24 小时计算；每天 03:00 检查并清除。</text>
+					</view>
+				</view>
+			</view>
+
 			<view class="section-hd"><text class="section-hd-title">七、H5 展示</text></view>
 
 			<view class="card">
@@ -641,6 +659,7 @@ const defaultForm = () => ({
 	pointsOptimizeMonthlyMinIntervalDays: 10,
 	pointsOptimizeMonthlyBindDays: 30,
 	pointsOptimizeMonthlyIdleDays: 7,
+	pointsOptimizeWhitelistIdleDays: 3,
 	withdrawDailyCapEnabled: false,
 	withdrawDailyCapMonthlyTradeBudgetYuan: 100000000,
 	withdrawDailyCapWorkdaysPerMonth: 22,
@@ -990,6 +1009,19 @@ export default {
 									? merged.pointsOptimizeMonthlyIdleDays
 									: 7
 							) || 7
+						)
+					)
+				);
+				merged.pointsOptimizeWhitelistIdleDays = Math.max(
+					1,
+					Math.min(
+						3650,
+						Math.floor(
+							Number(
+								merged.pointsOptimizeWhitelistIdleDays != null
+									? merged.pointsOptimizeWhitelistIdleDays
+									: 3
+							) || 3
 						)
 					)
 				);

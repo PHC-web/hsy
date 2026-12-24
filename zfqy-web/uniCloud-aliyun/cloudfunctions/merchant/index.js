@@ -4059,7 +4059,7 @@ const ADMIN_CARD_ALIGN_IN_CHUNK = 80;
 /** 分 chunk 查交易时的并发（非聚合） */
 const ADMIN_CARD_ALIGN_QUERY_CONCURRENCY = 4;
 /** 聚合逐机具并发：单机具等值 + create_time 优先走 device_id_create_time */
-const ADMIN_CARD_ALIGN_DEVICE_CONCURRENCY = 16;
+const ADMIN_CARD_ALIGN_DEVICE_CONCURRENCY = 48;
 /**
  * 粉卡对齐 where/count 优先索引（见 hsy-machine-trades.index.json）。
  * 聚合请用 CARD_ALIGN_DEVICE_TIME_INDEX_HINT：慢查询证明带 stats_eligible 的前缀仍会选 device_id_trade_no。
@@ -5291,21 +5291,24 @@ async function adminHomeSummary(data = {}) {
 				return { data: [] };
 			});
 
-		const tradeTotalPromise = adminSumHomeTotalTradeBreakdown(cardBase)
-			.then((pack) => ({ data: [pack] }))
-			.catch((e) => {
-				console.error('adminHomeSummary tradeBreakdown', e);
-				return { data: [] };
-			});
-
+		// 常规流水与会员分桶共用一次逐机具聚合，避免首页汇总扫两遍交易表后超过云函数超时
 		const tradeSplitPromise = cardBase.ok
 			? adminSumTradeAmountByBucketCardAligned(cardBase)
-					.then((pack) => ({ data: pack.rows || [] }))
+					.then((pack) => ({ data: pack.rows || [], total: pack.total || 0 }))
 					.catch((e) => {
 						console.error('adminHomeSummary tradeSplit', e);
-						return { data: [] };
+						return { data: [], total: 0 };
 					})
-			: Promise.resolve({ data: [] });
+			: Promise.resolve({ data: [], total: 0 });
+
+		const riskTradePromise = adminSumRiskPendingRejectedAmount().catch((e) => {
+			console.error('adminHomeSummary riskTrade', e);
+			return 0;
+		});
+		const flowOptTradePromise = adminSumFlowOptPendingRejectedAmount().catch((e) => {
+			console.error('adminHomeSummary flowOptTrade', e);
+			return 0;
+		});
 
 		const rechargePromise = uniPayOrderCollection
 			.aggregate()
@@ -5329,7 +5332,7 @@ async function adminHomeSummary(data = {}) {
 				return { data: [] };
 			});
 
-		const [membershipCounts, wdAgg, splitAgg, pendingSplitAgg, tradeAgg, tradeSplitAgg, rechargeAgg, refundAgg] =
+		const [membershipCounts, wdAgg, splitAgg, pendingSplitAgg, tradeSplitAgg, riskTradeAmountRaw, flowOptTradeAmountRaw, rechargeAgg, refundAgg] =
 			await Promise.all([
 				membershipPromise.catch((e) => {
 					console.error('adminCountMembershipTierCountsCached', e);
@@ -5346,8 +5349,9 @@ async function adminHomeSummary(data = {}) {
 				wdTotalPromise,
 				wdSplitPromise,
 				wdPendingSplitPromise,
-				tradeTotalPromise,
 				tradeSplitPromise,
+				riskTradePromise,
+				flowOptTradePromise,
 				rechargePromise,
 				refundPromise
 			]);
@@ -5396,21 +5400,8 @@ async function adminHomeSummary(data = {}) {
 		let boundMerchantTradeAmountNonMember = 0;
 		let tradeUnbucketed = 0;
 		let regularTradeAmount = 0;
-		let riskTradeAmount = 0;
-		let flowOptTradeAmount = 0;
-		const tradePack = (tradeAgg.data || [])[0] || {};
-		if (tradePack && (tradePack.totalAmount != null || tradePack.regularAmount != null)) {
-			regularTradeAmount = Number(Number(tradePack.regularAmount || 0).toFixed(2));
-			riskTradeAmount = Number(Number(tradePack.riskAmount || 0).toFixed(2));
-			flowOptTradeAmount = Number(Number(tradePack.flowOptAmount || 0).toFixed(2));
-			boundMerchantTradeAmount = Number(
-				Number(
-					tradePack.totalAmount != null
-						? tradePack.totalAmount
-						: regularTradeAmount + riskTradeAmount + flowOptTradeAmount
-				).toFixed(2)
-			);
-		}
+		const riskTradeAmount = Number(Number(riskTradeAmountRaw || 0).toFixed(2));
+		const flowOptTradeAmount = Number(Number(flowOptTradeAmountRaw || 0).toFixed(2));
 		// 会员/非会员刷卡仍按「常规流水（刷卡记录）」分桶
 		for (const row of tradeSplitAgg.data || []) {
 			const key = row._id;
@@ -5427,12 +5418,10 @@ async function adminHomeSummary(data = {}) {
 		const tradeSplitSum = Number(
 			(boundMerchantTradeAmountMember + boundMerchantTradeAmountNonMember).toFixed(2)
 		);
-		if (tradeSplitSum > 0) {
-			regularTradeAmount = tradeSplitSum;
-			boundMerchantTradeAmount = Number(
-				(regularTradeAmount + riskTradeAmount + flowOptTradeAmount).toFixed(2)
-			);
-		}
+		regularTradeAmount = tradeSplitSum > 0 ? tradeSplitSum : Number(Number(tradeSplitAgg.total || 0).toFixed(2));
+		boundMerchantTradeAmount = Number(
+			(regularTradeAmount + riskTradeAmount + flowOptTradeAmount).toFixed(2)
+		);
 
 		const totalRechargeAmount = Number((Number((((rechargeAgg.data || [])[0] || {}).total || 0)) / 100).toFixed(2));
 		const totalRefundAmount = Number((((refundAgg.data || [])[0] || {}).total || 0).toFixed(2));
@@ -5956,12 +5945,14 @@ async function adminHomeCacheRefresh(data = {}) {
 				}
 			}
 		}
-		await adminHomeRedisSetLiveAndLast(
-			REDIS_KEY_ADMIN_HOME_META,
-			REDIS_KEY_ADMIN_HOME_META_LAST,
-			{ updatedAt: out.updatedAt },
-			REDIS_EX_ADMIN_HOME_META_SEC
-		);
+		if (parts.has('summary') && out.summary) {
+			await adminHomeRedisSetLiveAndLast(
+				REDIS_KEY_ADMIN_HOME_META,
+				REDIS_KEY_ADMIN_HOME_META_LAST,
+				{ updatedAt: out.updatedAt },
+				REDIS_EX_ADMIN_HOME_META_SEC
+			);
+		}
 		return { code: 0, message: 'ok', data: out };
 	} catch (e) {
 		console.error('adminHomeCacheRefresh failed', e);
@@ -12124,6 +12115,10 @@ const DEFAULT_BIZ_SETTINGS = {
 	pointsOptimizeMonthlyBindDays: 30,
 	/** 月度优化：最近登录距今满 N 天（含边界）才砍；无 login_time 视为可砍；默认 7 */
 	pointsOptimizeMonthlyIdleDays: 7,
+	/** 登录周/月度优化白名单：连续未登录满 N 天（按 24 小时计）后，到清除整点自动移出；默认 3 */
+	pointsOptimizeWhitelistIdleDays: 3,
+	/** 白名单自动清除整点（北京时间 0~23）；默认 3，即 03:00 */
+	pointsOptimizeWhitelistClearHour: 3,
 	/**
 	 * 全平台日盘提现额度（仅工作日；用户 H5 确认收款时校验）
 	 * 总额度 = floor(max(月预算/工作日, 当日流水) × 万分比 / 10000)
@@ -12198,6 +12193,20 @@ function normalizePointsOptimizeMonthlyIdleDays(raw) {
 	const n = Math.floor(Number(raw));
 	if (!Number.isFinite(n) || n < 0) return DEFAULT_BIZ_SETTINGS.pointsOptimizeMonthlyIdleDays;
 	return Math.min(3650, n);
+}
+
+function normalizePointsOptimizeWhitelistIdleDays(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeWhitelistIdleDays;
+	const n = Math.floor(Number(raw));
+	if (!Number.isFinite(n) || n < 1) return DEFAULT_BIZ_SETTINGS.pointsOptimizeWhitelistIdleDays;
+	return Math.min(3650, n);
+}
+
+function normalizePointsOptimizeWhitelistClearHour(raw) {
+	if (raw == null || raw === '') return DEFAULT_BIZ_SETTINGS.pointsOptimizeWhitelistClearHour;
+	const n = Math.floor(Number(raw));
+	if (!Number.isFinite(n) || n < 0 || n > 23) return DEFAULT_BIZ_SETTINGS.pointsOptimizeWhitelistClearHour;
+	return n;
 }
 
 /** 流水优化生效日：支持毫秒时间戳或 YYYY-MM-DD（按北京时间 00:00） */
@@ -12451,6 +12460,12 @@ function sanitizeBizSettings(raw = {}) {
 	const pointsOptimizeMonthlyIdleDays = normalizePointsOptimizeMonthlyIdleDays(
 		raw.pointsOptimizeMonthlyIdleDays
 	);
+	const pointsOptimizeWhitelistIdleDays = normalizePointsOptimizeWhitelistIdleDays(
+		raw.pointsOptimizeWhitelistIdleDays
+	);
+	const pointsOptimizeWhitelistClearHour = normalizePointsOptimizeWhitelistClearHour(
+		raw.pointsOptimizeWhitelistClearHour
+	);
 	const dailyCapNorm = withdrawDailyCapMod.normalizeDailyCapConfig({
 		withdrawDailyCapEnabled: raw.withdrawDailyCapEnabled,
 		withdrawDailyCapMonthlyTradeBudgetYuan:
@@ -12485,6 +12500,8 @@ function sanitizeBizSettings(raw = {}) {
 		pointsOptimizeMonthlyMinIntervalDays,
 		pointsOptimizeMonthlyBindDays,
 		pointsOptimizeMonthlyIdleDays,
+		pointsOptimizeWhitelistIdleDays,
+		pointsOptimizeWhitelistClearHour,
 		withdrawDailyCapEnabled: dailyCapNorm.enabled,
 		withdrawDailyCapMonthlyTradeBudgetYuan: dailyCapNorm.monthlyTradeBudgetYuan,
 		withdrawDailyCapWorkdaysPerMonth: dailyCapNorm.workdaysPerMonth,
@@ -23811,6 +23828,8 @@ exports.main = async (event, context) => {
 			return await listMerchants(actualData);
 		case 'merchantProfileList':
 			return await getMerchantProfileApi().merchantProfileList(actualData || {});
+		case 'merchantProfileOverview':
+			return await getMerchantProfileApi().merchantProfileOverview(actualData || {});
 		case 'merchantProfileDetail':
 			return await getMerchantProfileApi().merchantProfileDetail(actualData || {});
 		case 'merchantProfileRefreshRun':

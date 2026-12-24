@@ -133,6 +133,20 @@ async function getBizSettings() {
 			pointsOptimizeMonthlyIdleDays = Math.min(3650, n);
 		}
 	}
+	let pointsOptimizeWhitelistIdleDays = 3;
+	if (raw.pointsOptimizeWhitelistIdleDays != null && raw.pointsOptimizeWhitelistIdleDays !== '') {
+		const n = Math.floor(Number(raw.pointsOptimizeWhitelistIdleDays));
+		if (Number.isFinite(n) && n >= 1) {
+			pointsOptimizeWhitelistIdleDays = Math.min(3650, n);
+		}
+	}
+	let pointsOptimizeWhitelistClearHour = 3;
+	if (raw.pointsOptimizeWhitelistClearHour != null && raw.pointsOptimizeWhitelistClearHour !== '') {
+		const n = Math.floor(Number(raw.pointsOptimizeWhitelistClearHour));
+		if (Number.isFinite(n) && n >= 0 && n <= 23) {
+			pointsOptimizeWhitelistClearHour = n;
+		}
+	}
 	const settings = {
 		pointsOptimizeLoginEnabled,
 		pointsOptimizeLoginWeekFactor,
@@ -141,6 +155,8 @@ async function getBizSettings() {
 		pointsOptimizeMonthlyMinIntervalDays,
 		pointsOptimizeMonthlyBindDays,
 		pointsOptimizeMonthlyIdleDays,
+		pointsOptimizeWhitelistIdleDays,
+		pointsOptimizeWhitelistClearHour,
 		optimizeConfig: raw.optimizeConfig && typeof raw.optimizeConfig === 'object' ? raw.optimizeConfig : {}
 	};
 	bizSettingsCache = settings;
@@ -272,6 +288,8 @@ exports.main = async (event) => {
 			return await pointsOptimizeApi.pointsOptimizeWhitelistAdd(actualData, event);
 		case 'pointsOptimizeWhitelistRemove':
 			return await pointsOptimizeApi.pointsOptimizeWhitelistRemove(actualData, event);
+		case 'pointsOptimizeWhitelistAutoClear':
+			return await pointsOptimizeApi.pointsOptimizeWhitelistAutoClear(actualData, event);
 		case 'pointsOptimizeMonthlyPreview':
 			return await pointsOptimizeApi.pointsOptimizeMonthlyPreview(actualData);
 		case 'pointsOptimizeMonthlySimulate':

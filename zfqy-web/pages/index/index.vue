@@ -556,14 +556,15 @@
 					this._homeStatsRetryTimer = null;
 				}
 			},
-			scheduleHomeStatsRetryIfStale(staleOrPartial) {
+			scheduleHomeStatsRetryIfStale(staleOrPartial, delayMs) {
 				if (!staleOrPartial) return;
 				if (this._homeStatsRetryTimer) return;
-				// 后台预热中：约 45s 后再静默拉一次新数据
+				// 后台预热中：默认约 45s 后再静默拉一次；资金汇总逐机具聚合更慢，单独拉长等待
+				const wait = Number(delayMs) > 0 ? Number(delayMs) : 45 * 1000;
 				this._homeStatsRetryTimer = setTimeout(() => {
 					this._homeStatsRetryTimer = null;
 					this.loadHomeStats({ silent: true });
-				}, 45 * 1000);
+				}, wait);
 			},
 			rememberHomeCacheLocal(rangeType, patch) {
 				if (!this.homeCacheLocal || typeof this.homeCacheLocal !== 'object') {
@@ -737,12 +738,21 @@
 						? parts.slice()
 						: ['preview', 'summary', 'trend', 'withdrawTop', 'pendingFrozen', 'withdrawRate'];
 				if (!list.length) return;
-				try {
-					const payload = { parts: list };
-					if (list.includes('trend')) {
+				const refreshOne = async (partList) => {
+					if (!partList.length) return;
+					const payload = { parts: partList };
+					if (partList.includes('trend')) {
 						payload.rangeTypes = [rangeType || this.trendRangeType || '30d'];
 					}
-					await this.$request('adminHomeCacheRefresh', payload, { functionName: 'merchant' });
+					// 资金汇总扫描已绑机具，默认 60s 不够，拉到阿里云 callFunction 上限
+					const timeout = partList.includes('summary') ? 120000 : 60000;
+					await this.$request('adminHomeCacheRefresh', payload, { functionName: 'merchant', timeout });
+				};
+				try {
+					const summaryFirst = list.includes('summary');
+					const rest = list.filter((p) => p !== 'summary');
+					if (summaryFirst) await refreshOne(['summary']);
+					await refreshOne(rest);
 				} catch (e) {
 					console.error('warmHomeCacheInBackground', e);
 				}
@@ -779,13 +789,14 @@
 					const kickWarm = (parts) => {
 						const filtered = Array.isArray(parts) ? parts.slice() : [];
 						if (!filtered.length) return;
+						const waitMs = filtered.includes('summary') ? 90 * 1000 : 45 * 1000;
 						this.warmHomeCacheInBackground(rangeType, filtered).then(() =>
-							this.scheduleHomeStatsRetryIfStale(true)
+							this.scheduleHomeStatsRetryIfStale(true, waitMs)
 						);
 					};
 					if (!hasRemote) {
 						kickWarm(['preview', 'summary', 'trend', 'withdrawTop', 'pendingFrozen', 'withdrawRate']);
-						this.scheduleHomeStatsRetryIfStale(true);
+						this.scheduleHomeStatsRetryIfStale(true, 90 * 1000);
 					} else if (
 						!(
 							hit.preview &&
@@ -860,6 +871,16 @@
 						console.log('[home] cacheHit', hit, 'from', d.cacheFrom, 'redisAlive', d.redisAlive);
 					}
 
+					const staleParts = [];
+					if (stale.preview) staleParts.push('preview');
+					if (stale.summary) staleParts.push('summary');
+					if (stale.trend) staleParts.push('trend');
+					if (stale.withdrawTop) staleParts.push('withdrawTop');
+					if (stale.pendingFrozen) staleParts.push('pendingFrozen');
+					if (stale.withdrawRate) staleParts.push('withdrawRate');
+					// :last 旧快照也算命中；不主动预热的话资金汇总数字会一直停在过期值
+					if (staleParts.length) kickWarm(staleParts);
+
 					const needRetry =
 						!(
 							hit.preview &&
@@ -869,15 +890,11 @@
 							hit.pendingFrozen &&
 							hit.withdrawRate
 						) ||
-						!!(
-							stale.preview ||
-							stale.summary ||
-							stale.trend ||
-							stale.withdrawTop ||
-							stale.pendingFrozen ||
-							stale.withdrawRate
-						);
-					this.scheduleHomeStatsRetryIfStale(needRetry);
+						staleParts.length > 0;
+					this.scheduleHomeStatsRetryIfStale(
+						needRetry,
+						stale.summary || !hit.summary ? 90 * 1000 : 45 * 1000
+					);
 				} catch (err) {
 					const rangeType = this.trendRangeType || '30d';
 					const local = this.getHomeCacheLocal(rangeType);

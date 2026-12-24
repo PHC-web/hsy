@@ -1733,6 +1733,116 @@ function createPointsOptimizeApi(deps) {
 		return { code: 0, message: 'ok', data: { type: wlType } };
 	}
 
+	/**
+	 * 登录周 / 月度优化白名单自动清除：
+	 * 每天 03:00 由定时任务调用；连续未登录满参数天数（按 24 小时）后移出对应白名单。
+	 * 无 login_time 时用 create_time；dryRun 只统计不写库。
+	 */
+	async function pointsOptimizeWhitelistAutoClear(data = {}, event = {}) {
+		const dryRun = !!(data && (data.dryRun === true || data.dryRun === 1 || data.dryRun === '1'));
+		const biz = await getBizSettings();
+		const idleDaysNeed = Math.max(1, Math.floor(Number(biz.pointsOptimizeWhitelistIdleDays) || 3));
+		const now = nowTs();
+
+		const idleMs = idleDaysNeed * 24 * 60 * 60 * 1000;
+		const operator = 'system';
+		const remark = `连续未登录满${idleDaysNeed}天，03:00 自动清除白名单`;
+		let scanned = 0;
+		let clearedLogin = 0;
+		let clearedMonthly = 0;
+		let lastId = '';
+		const pageSize = 100;
+		for (;;) {
+			const whereParts = [
+				_.or([{ points_opt_whitelist: true }, { points_opt_month_whitelist: true }])
+			];
+			if (lastId) whereParts.push({ _id: _.gt(lastId) });
+			const res = await merchantCollection
+				.where(whereParts.length === 1 ? whereParts[0] : _.and(whereParts))
+				.field({
+					_id: true,
+					user_id: true,
+					login_time: true,
+					create_time: true,
+					points_opt_whitelist: true,
+					points_opt_month_whitelist: true
+				})
+				.orderBy('_id', 'asc')
+				.limit(pageSize)
+				.get();
+			const rows = res.data || [];
+			if (!rows.length) break;
+			for (const m of rows) {
+				scanned += 1;
+				lastId = String(m._id || lastId);
+				const loginTs = Number(m.login_time) || 0;
+				const createdTs = Number(m.create_time) || 0;
+				const anchor = loginTs > 0 ? loginTs : createdTs;
+				const idleMsNow = anchor > 0 ? Math.max(0, now - anchor) : Number.POSITIVE_INFINITY;
+				if (!(idleMsNow >= idleMs)) continue;
+
+				const clearLogin = !!m.points_opt_whitelist;
+				const clearMonthly = !!m.points_opt_month_whitelist;
+				if (!clearLogin && !clearMonthly) continue;
+				if (dryRun) {
+					if (clearLogin) clearedLogin += 1;
+					if (clearMonthly) clearedMonthly += 1;
+					continue;
+				}
+				const patch = {};
+				if (clearLogin) {
+					Object.assign(patch, {
+						points_opt_whitelist: false,
+						points_opt_whitelist_at: now,
+						points_opt_whitelist_by: operator,
+						points_opt_whitelist_remark: remark
+					});
+				}
+				if (clearMonthly) {
+					Object.assign(patch, {
+						points_opt_month_whitelist: false,
+						points_opt_month_whitelist_at: now,
+						points_opt_month_whitelist_by: operator,
+						points_opt_month_whitelist_remark: remark
+					});
+				}
+				await merchantCollection.doc(m._id).update(patch);
+				const uid = m.user_id || m._id;
+				if (clearLogin) {
+					clearedLogin += 1;
+					await addLog({
+						action: 'whitelist_remove',
+						merchant_user_id: uid,
+						operator,
+						remark
+					});
+				}
+				if (clearMonthly) {
+					clearedMonthly += 1;
+					await addLog({
+						action: 'month_whitelist_remove',
+						merchant_user_id: uid,
+						operator,
+						remark
+					});
+				}
+			}
+			if (rows.length < pageSize) break;
+		}
+
+		return {
+			code: 0,
+			message: 'ok',
+			data: {
+				dryRun,
+				idleDaysNeed,
+				scanned,
+				clearedLogin,
+				clearedMonthly
+			}
+		};
+	}
+
 	async function pointsFlowOptimizeWhitelistList(data = {}) {
 		const page = Math.max(1, Number(data.page) || 1);
 		const pageSize = Math.min(100, Math.max(1, Number(data.pageSize) || 20));
@@ -2139,6 +2249,7 @@ function createPointsOptimizeApi(deps) {
 		pointsOptimizeWhitelistList,
 		pointsOptimizeWhitelistAdd,
 		pointsOptimizeWhitelistRemove,
+		pointsOptimizeWhitelistAutoClear,
 		pointsFlowOptimizeWhitelistList,
 		pointsFlowOptimizeWhitelistAdd,
 		pointsFlowOptimizeWhitelistRemove,

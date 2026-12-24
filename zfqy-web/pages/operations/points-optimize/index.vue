@@ -54,7 +54,7 @@
 
 				<view v-if="loginTab === 'whitelist'" class="card">
 					<view class="hint">
-						白名单类型分「登录周优化 / 月度优化」，互不影响；已砍金额不恢复。与流水/日盘白名单也独立。
+						白名单类型分「登录周优化 / 月度优化」，互不影响；已砍金额不恢复。与流水/日盘白名单也独立。每天 03:00 检查一次，连续未登录已满参数配置天数的会自动移出。
 					</view>
 					<view class="row">
 						<input v-model.trim="wlForm.keyword" class="input" placeholder="搜索：商户编号 / 机具号" />
